@@ -13,6 +13,7 @@ Desktop (JVM / Compose Desktop)
 - Mozilla Rhino — Mozilla Public License 2.0 (MPL-2.0)
 - Xerial SQLite JDBC — Apache License 2.0
 - SQLite — Public Domain
+- Apache PDFBox (PDF text extraction) — Apache License 2.0
 - SLF4J API — MIT License
 - ZXing core (QR encoding) — Apache License 2.0
 
@@ -36,3 +37,8 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+Not distributed, not covered by this NOTICE:
+- ffmpeg. The optional audio tempo-change feature invokes an ffmpeg executable that the
+  user installs and supplies via the system PATH. This project neither bundles nor
+  redistributes ffmpeg; its licensing and compliance are the user's responsibility.
