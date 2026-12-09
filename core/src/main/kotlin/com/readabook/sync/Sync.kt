@@ -245,7 +245,38 @@ object Sync {
         }
 
         s.createContext("/info") { ex ->
-            reply(ex, 200, """{"app":"readabook","device":"$deviceId","port":$port}""")
+            reply(ex, 200, """{"app":"Read abook","device":"$deviceId","port":$port}""")
+        }
+        // OPDS 目录：外部阅读器可直接订阅（#28）
+        s.createContext("/opds") { ex ->
+            val host = ex.requestHeaders.getFirst("Host")?.substringBefore(':')
+                ?: Pairing.localIps().firstOrNull() ?: "localhost"
+            reply(ex, 200, Opds.feed(store, host, port))
+        }
+        s.createContext("/book/") { ex ->
+            val id = ex.requestURI.path.removePrefix("/book/")
+            val body = if (store.findBook(id) != null) Opds.bookText(store, id) else "not found"
+            ex.responseHeaders.add("Content-Type", "text/plain; charset=utf-8")
+            val bytes = body.toByteArray()
+            ex.sendResponseHeaders(if (store.findBook(id) != null) 200 else 404, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        // KOSync 风格进度接口（简化版）：按 bookId 读写 Progress（#28）
+        s.createContext("/kosync/progress") { ex ->
+            val id = ex.requestURI.query?.substringAfter("bookId=", "")?.substringBefore('&').orEmpty()
+            if (id.isBlank()) { reply(ex, 400, """{"error":"bookId required"}"""); return@createContext }
+            when (ex.requestMethod.uppercase()) {
+                "GET" -> {
+                    val p = store.progress(id)
+                    reply(ex, 200, if (p == null) "null" else AppJson.encodeToString(Progress.serializer(), p))
+                }
+                else -> {
+                    val raw = ex.requestBody.readBytes().decodeToString()
+                    val p = runCatching { AppJson.decodeFromString(Progress.serializer(), raw) }.getOrNull()
+                    if (p == null) reply(ex, 400, """{"error":"invalid progress"}""")
+                    else { store.saveProgress(p); reply(ex, 200, """{"ok":true}""") }
+                }
+            }
         }
         s.createContext("/bundle") { ex ->
             if (!authorized(ex)) { reply(ex, 401, """{"error":"pair code required"}"""); return@createContext }

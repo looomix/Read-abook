@@ -13,5 +13,5 @@ dependencyResolutionManagement {
         maven("https://maven.pkg.jetbrains.space/public/p/compose/dev")
     }
 }
-rootProject.name = "read-a-book"
+rootProject.name = "read-abook"
 include(":core")

@@ -2,6 +2,7 @@
 package com.readabook.ai
 
 import com.readabook.net.Net
+import com.readabook.studio.LocalEmbed
 import com.readabook.store.Store
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,7 +37,9 @@ object Ai {
     }
 
     suspend fun embed(cfg: Cfg, texts: List<String>): List<DoubleArray> = withContext(Dispatchers.IO) {
-        if (!cfg.ready || texts.isEmpty()) return@withContext emptyList()
+        if (texts.isEmpty()) return@withContext emptyList()
+        // 本地优先：没有 Key 或远端失败时自动回落到字符 n-gram 哈希嵌入
+        if (!cfg.ready) return@withContext texts.map { LocalEmbed.embed(it) }
         val body = buildJsonObject {
             put("model", cfg.embedModel.ifBlank { "text-embedding-3-small" })
             put("input", buildJsonArray { texts.forEach { add(it) } })
@@ -46,14 +49,15 @@ object Ai {
             mapOf("Authorization" to "Bearer ${cfg.key}", "Content-Type" to "application/json"),
             timeoutSec = 60
         )
-        if (!resp.ok) return@withContext emptyList()
+        if (!resp.ok) return@withContext texts.map { LocalEmbed.embed(it) }
         val root = runCatching { Json.parseToJsonElement(resp.body).jsonObject }.getOrNull()
-            ?: return@withContext emptyList()
-        val data = root["data"]?.jsonArray ?: return@withContext emptyList()
-        data.mapNotNull { item ->
+            ?: return@withContext texts.map { LocalEmbed.embed(it) }
+        val data = root["data"]?.jsonArray ?: return@withContext texts.map { LocalEmbed.embed(it) }
+        val embedded = data.mapNotNull { item ->
             val arr = item.jsonObject["embedding"]?.jsonArray ?: return@mapNotNull null
             DoubleArray(arr.size) { arr[it].jsonPrimitive.double }
         }
+        if (embedded.size != texts.size) texts.map { LocalEmbed.embed(it) } else embedded
     }
 
     suspend fun chat(cfg: Cfg, messages: List<Pair<String, String>>, temperature: Double = 0.4): String =
@@ -91,16 +95,16 @@ object Ai {
     /** 建立整本书的向量索引（按章增量，已索引的章节跳过）。 */
     suspend fun indexBook(store: Store, bookId: String, chapters: Map<Int, String>, cfg: Cfg) {
         withContext(Dispatchers.IO) {
-            if (!cfg.ready) return@withContext
+            val localMode = !cfg.ready
             chapters.forEach { (idx, text) ->
                 if (text.isBlank()) return@forEach
                 if (store.aiChunks(bookId, idx).isNotEmpty()) return@forEach
                 val chunks = chunk(text)
-                val vecs = embed(cfg, chunks)
+                val vecs = if (localMode) chunks.map { LocalEmbed.embed(it) } else embed(cfg, chunks)
                 if (vecs.size == chunks.size) {
                     store.putAiChunks(bookId, idx, chunks.mapIndexed { i, c ->
-                        Triple(i, c, vecs[i].joinToString(","))
-                    })
+                        Triple(i, c, LocalEmbed.encode(vecs[i]))
+                    }, model = if (localMode) "local" else cfg.embedModel)
                 }
             }
         }
@@ -189,7 +193,10 @@ object Ai {
                 "user" to "【原文片段】\n$context\n\n【问题】\n$question\n\n请用中文回答，控制在 200 字内。"
             )
         )
-        Answer(text, refs)
+        // 无 Key 时仍给出可核验的原文摘录，不让本地索引白做
+        val fallback = if (text.isBlank())
+            "未配置生成模型，以下为本地检索到的原文片段：\n\n" + context.take(600) else text
+        Answer(fallback, refs)
     }
 
     /**

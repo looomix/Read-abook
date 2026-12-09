@@ -11,6 +11,7 @@ import com.readabook.model.Settings
 import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
+import kotlinx.serialization.Serializable
 
 /** 本地库：书源、书架、章节、进度、笔记、缓存、变更日志。 */
 class Store(val dir: File) {
@@ -71,6 +72,15 @@ class Store(val dir: File) {
                 id TEXT PRIMARY KEY, book_id TEXT, name TEXT, idx INTEGER, json TEXT, created INTEGER
             );
             CREATE TABLE IF NOT EXISTS sync_state(k TEXT PRIMARY KEY, v TEXT);
+            CREATE TABLE IF NOT EXISTS subscription(
+                url TEXT PRIMARY KEY, name TEXT, enabled INTEGER, last_fetch INTEGER, count INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS sync_conflict(
+                id TEXT PRIMARY KEY, entity TEXT, label TEXT, local TEXT, remote TEXT, created INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS skill(
+                id TEXT PRIMARY KEY, name TEXT, prompt TEXT, builtin INTEGER
+            );
             """.trimIndent()
         )
     }
@@ -210,6 +220,11 @@ class Store(val dir: File) {
     }
 
     @Synchronized
+    fun deleteNote(id: String) {
+        conn.prepareStatement("DELETE FROM note WHERE id=?").use { it.setString(1, id); it.executeUpdate() }
+    }
+
+    @Synchronized
     fun cache(bookId: String, idx: Int): String? =
         conn.prepareStatement("SELECT text FROM content_cache WHERE book_id=? AND idx=?").use { ps ->
             ps.setString(1, bookId); ps.setInt(2, idx)
@@ -258,13 +273,13 @@ class Store(val dir: File) {
         }
 
     @Synchronized
-    fun putAiChunks(bookId: String, idx: Int, chunks: List<Triple<Int, String, String>>) {
+    fun putAiChunks(bookId: String, idx: Int, chunks: List<Triple<Int, String, String>>, model: String = "") {
         conn.autoCommit = false
         try {
             conn.prepareStatement("DELETE FROM ai_chunk WHERE book_id=? AND idx=?").use { it.setString(1, bookId); it.setInt(2, idx); it.executeUpdate() }
             conn.prepareStatement("INSERT INTO ai_chunk(book_id,idx,chunk,text,vec,model) VALUES(?,?,?,?,?,?)").use { ps ->
                 chunks.forEach { (i, text, vec) ->
-                    ps.setString(1, bookId); ps.setInt(2, idx); ps.setInt(3, i); ps.setString(4, text); ps.setString(5, vec); ps.setString(6, "")
+                    ps.setString(1, bookId); ps.setInt(2, idx); ps.setInt(3, i); ps.setString(4, text); ps.setString(5, vec); ps.setString(6, model)
                     ps.addBatch()
                 }
                 ps.executeBatch()
@@ -411,6 +426,108 @@ class Store(val dir: File) {
         ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
     }
 
+
+    // ---------------- 书源订阅 ----------------
+
+    @Serializable
+    data class Subscription(val url: String, val name: String, val enabled: Boolean, val lastFetch: Long, val count: Int)
+
+    @Synchronized
+    fun subscriptions(): List<Subscription> =
+        conn.prepareStatement("SELECT url,name,enabled,last_fetch,count FROM subscription ORDER BY name").use { ps ->
+            ps.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(Subscription(rs.getString(1), rs.getString(2), rs.getInt(3) == 1, rs.getLong(4), rs.getInt(5)))
+                }
+            }
+        }
+
+    @Synchronized
+    fun saveSubscription(s: Subscription) {
+        conn.prepareStatement(
+            "INSERT OR REPLACE INTO subscription(url,name,enabled,last_fetch,count) VALUES(?,?,?,?,?)"
+        ).use { ps ->
+            ps.setString(1, s.url); ps.setString(2, s.name); ps.setInt(3, if (s.enabled) 1 else 0)
+            ps.setLong(4, s.lastFetch); ps.setInt(5, s.count); ps.executeUpdate()
+        }
+    }
+
+    @Synchronized
+    fun deleteSubscription(url: String) {
+        conn.prepareStatement("DELETE FROM subscription WHERE url=?").use { it.setString(1, url); it.executeUpdate() }
+    }
+
+    // ---------------- 同步冲突 ----------------
+
+    @Synchronized
+    fun conflicts(): List<com.readabook.model.SyncConflict> =
+        conn.prepareStatement("SELECT id,entity,label,local,remote,created FROM sync_conflict ORDER BY created DESC").use { ps ->
+            ps.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(
+                        com.readabook.model.SyncConflict(
+                            rs.getString(1), rs.getString(2), rs.getString(3),
+                            rs.getString(4), rs.getString(5), rs.getLong(6)
+                        )
+                    )
+                }
+            }
+        }
+
+    @Synchronized
+    fun saveConflict(c: com.readabook.model.SyncConflict) {
+        conn.prepareStatement(
+            "INSERT OR REPLACE INTO sync_conflict(id,entity,label,local,remote,created) VALUES(?,?,?,?,?,?)"
+        ).use { ps ->
+            ps.setString(1, c.id); ps.setString(2, c.entity); ps.setString(3, c.label)
+            ps.setString(4, c.local); ps.setString(5, c.remote); ps.setLong(6, c.at); ps.executeUpdate()
+        }
+    }
+
+    @Synchronized
+    fun deleteConflict(id: String) {
+        conn.prepareStatement("DELETE FROM sync_conflict WHERE id=?").use { it.setString(1, id); it.executeUpdate() }
+    }
+
+    // ---------------- AI 技能 ----------------
+
+    @Synchronized
+    fun skills(): List<com.readabook.model.AiSkill> =
+        conn.prepareStatement("SELECT id,name,prompt,builtin FROM skill ORDER BY builtin DESC,name").use { ps ->
+            ps.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(
+                        com.readabook.model.AiSkill(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4) == 1)
+                    )
+                }
+            }
+        }
+
+    @Synchronized
+    fun saveSkill(s: com.readabook.model.AiSkill) {
+        conn.prepareStatement("INSERT OR REPLACE INTO skill(id,name,prompt,builtin) VALUES(?,?,?,?)").use { ps ->
+            ps.setString(1, s.id); ps.setString(2, s.name); ps.setString(3, s.prompt)
+            ps.setInt(4, if (s.builtin) 1 else 0); ps.executeUpdate()
+        }
+    }
+
+    @Synchronized
+    fun deleteSkill(id: String) {
+        conn.prepareStatement("DELETE FROM skill WHERE id=?").use { it.setString(1, id); it.executeUpdate() }
+    }
+
+    @Synchronized
+    fun highlights(bookId: String): List<com.readabook.model.Note> =
+        conn.prepareStatement("SELECT json FROM note WHERE book_id=? ORDER BY idx,created").use { ps ->
+            ps.setString(1, bookId)
+            ps.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) runCatching {
+                        AppJson.decodeFromString(com.readabook.model.Note.serializer(), rs.getString(1))
+                    }.getOrNull()?.takeIf { it.kind == "highlight" }?.let(::add)
+                }
+            }
+        }
 
     fun clearCache() {
         conn.createStatement().use { it.execute("DELETE FROM content_cache") }

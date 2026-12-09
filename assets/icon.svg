@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Read abook">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1F4E47"/>
+      <stop offset="1" stop-color="#0E2B27"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="8%" r="75%">
+      <stop offset="0" stop-color="#8AC4A5" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#8AC4A5" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FBF7EC"/>
+      <stop offset="1" stop-color="#E9E0CC"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+  </defs>
+
+  <rect x="4" y="4" width="1016" height="1016" rx="236" fill="url(#bg)" stroke="#C9A86A" stroke-opacity="0.8" stroke-width="6"/>
+  <rect x="4" y="4" width="1016" height="1016" rx="236" fill="url(#glow)"/>
+
+  <ellipse cx="512" cy="718" rx="320" ry="48" fill="#000" opacity="0.28" filter="url(#soft)"/>
+
+  <!-- 展开的书：字母 R / a 直接落在左右页上 -->
+  <path d="M512 396 Q330 307 180 364 L180 640 Q330 716 512 670 Z" fill="url(#paper)" stroke="#C4B496" stroke-width="4"/>
+  <path d="M512 396 Q694 307 844 364 L844 640 Q694 716 512 670 Z" fill="#EBE3D0" stroke="#B5A588" stroke-width="4"/>
+  <path d="M512 384 L512 676" stroke="#BD9A5B" stroke-width="9" stroke-linecap="round"/>
+  <path d="M508 394 L508 664" stroke="#FFF" stroke-opacity="0.35" stroke-width="3"/>
+
+  <g stroke="#8C7E64" stroke-opacity="0.32" stroke-width="3">
+    <path d="M232 452 H466"/><path d="M232 496 H466"/><path d="M232 540 H466"/><path d="M232 584 H466"/>
+    <path d="M558 452 H792"/><path d="M558 496 H792"/><path d="M558 540 H792"/><path d="M558 584 H792"/>
+  </g>
+
+  <text x="352" y="516" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="210" font-weight="bold" fill="#264E46">R</text>
+  <text x="672" y="516" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="210" font-weight="bold" fill="#A8563F">a</text>
+
+  <!-- 绶带：完整品牌名 -->
+  <rect x="118" y="732" width="788" height="142" rx="56" fill="#0D2623" fill-opacity="0.94" stroke="#C9A86A" stroke-width="4"/>
+  <text x="512" y="829" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="92" font-weight="bold" letter-spacing="2" fill="#F7F0DE">Read abook</text>
+  <g fill="#C9A86A">
+    <path d="M170 803 l10 10 -10 10 -10 -10 Z"/>
+    <path d="M854 803 l10 10 -10 10 -10 -10 Z"/>
+  </g>
+
+  <g fill="#E2C78F" opacity="0.85">
+    <circle cx="256" cy="204" r="10"/><circle cx="768" cy="176" r="8"/>
+    <circle cx="860" cy="308" r="5"/><circle cx="164" cy="296" r="5"/>
+  </g>
+</svg>

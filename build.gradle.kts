@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.readabook"
-version = "0.2.0"
+version = "1.0.0"
 
 kotlin { jvmToolchain(21) }
 
@@ -27,12 +27,17 @@ compose.desktop {
     application {
         mainClass = "com.readabook.MainKt"
         nativeDistributions {
-            targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi, org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb)
-            packageName = "ReadABook"
-            packageVersion = "0.2.0"
-            description = "Read a book - 纯净阅读壳"
-            vendor = "Read a book"
+            targetFormats(
+                org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi,
+                org.jetbrains.compose.desktop.application.dsl.TargetFormat.Dmg,
+                org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb
+            )
+            packageName = "Readabook"
+            packageVersion = "1.0.0"
+            description = "Read abook - 多格式、本地优先的纯净阅读器"
+            vendor = "Read abook"
             modules("java.sql", "java.net.http", "jdk.httpserver")
+            windows { iconFile = file("assets/app.ico") }
         }
     }
 }

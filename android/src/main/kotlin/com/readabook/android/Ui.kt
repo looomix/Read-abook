@@ -304,7 +304,7 @@ private fun Preferences(ui: AppUi) {
         }
         Spacer(Modifier.height(12.dp))
         SectionCard("关于") {
-            Text("版本 0.2.0 · 本地优先的纯净阅读壳", fontSize = 13.sp)
+            Text("版本 1.0.0 · Read abook 本地优先阅读器", fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
             Text(
                 "本软件不提供、不内置、不托管任何书源与书籍内容。所有书源均由使用者自行导入，" +

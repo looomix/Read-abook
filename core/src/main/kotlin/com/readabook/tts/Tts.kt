@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.readabook.tts
 
-import com.readabook.model.AppJson
-import com.readabook.net.Net
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
@@ -19,16 +17,23 @@ import java.util.concurrent.CompletionStage
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.Clip
 
-/** 语音合成：Edge 流式为主，OpenAI 兼容与系统语音兜底。 */
+/**
+ * 语音合成：系统语音为默认兜底，OpenAI 兼容接口与 Edge 流式接口按需启用。
+ *
+ * Edge 接口属于第三方非公开协议，应用不再内置任何厂商令牌；
+ * 仅当用户通过环境变量 READABOOK_EDGE_TOKEN 提供自有凭据时才启用。
+ */
 internal object TtsConst {
-    const val TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
+    const val EDGE_TOKEN_ENV = "READABOOK_EDGE_TOKEN"
 
-    /** 微软 Edge 朗读的 DRM 校验：按 5 分钟取整的 Windows tick 与固定 token 做 SHA-256。 */
-    fun gec(): String {
+    fun edgeToken(): String = System.getenv(EDGE_TOKEN_ENV)?.trim().orEmpty()
+
+    /** 按 5 分钟取整的 Windows tick 与用户提供的 token 做 SHA-256。 */
+    fun gec(token: String): String {
         val winEpochSec = 11644473600L
         var ticks = (System.currentTimeMillis() / 1000 + winEpochSec) * 10_000_000L
         ticks -= ticks % 3_000_000_000L
-        val raw = ticks.toString() + TOKEN
+        val raw = ticks.toString() + token
         val md = java.security.MessageDigest.getInstance("SHA-256")
         return md.digest(raw.toByteArray()).joinToString("") { "%02X".format(it) }
     }
@@ -75,8 +80,9 @@ object Tts {
         val dir = File(System.getProperty("java.io.tmpdir"), "readabook-tts").apply { mkdirs() }
         val out = File(dir, "tts-${UUID.randomUUID()}.wav")
         when (engine) {
-            "edge" -> if (!edgeToWav(safe, voice.ifBlank { "zh-CN-XiaoxiaoNeural" }, rate, out))
-                systemToWav(safe, rate, out) else true
+            "edge" -> if (TtsConst.edgeToken().isEmpty() ||
+                !edgeToWav(safe, voice.ifBlank { "zh-CN-XiaoxiaoNeural" }, rate, out)
+            ) systemToWav(safe, rate, out) else true
             "openai" -> openAiToWav(safe, voice.ifBlank { "alloy" }, rate, apiBase, apiKey, model, out)
             else -> systemToWav(safe, rate, out)
         }
@@ -98,10 +104,12 @@ object Tts {
     }
 
     private fun edgeSynthesize(text: String, voice: String, rate: Float, target: File): Boolean {
+        val token = TtsConst.edgeToken()
+        if (token.isEmpty()) return false
         val id = UUID.randomUUID().toString().replace("-", "")
         val url = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1" +
-                "?TrustedClientToken=${TtsConst.TOKEN}&ConnectionId=$id" +
-                "&Sec-MS-GEC=${TtsConst.gec()}&Sec-MS-GEC-Version=1-134.0.3124.95"
+                "?TrustedClientToken=$token&ConnectionId=$id" +
+                "&Sec-MS-GEC=${TtsConst.gec(token)}&Sec-MS-GEC-Version=1-134.0.3124.95"
         val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
         val buf = java.io.ByteArrayOutputStream()
         val done = CompletableFuture<Boolean>()
@@ -176,10 +184,7 @@ object Tts {
             put("speed", rate.toDouble())
             put("response_format", "wav")
         }.toString()
-        val resp = Net.post(base.trimEnd('/') + "/audio/speech", body,
-            mapOf("Authorization" to "Bearer $key", "Content-Type" to "application/json"))
-        if (!resp.ok) return false
-        // Net 按文本解码会破坏二进制，这里重发一次拿字节
+        // 直接以字节方式读取响应，避免文本解码破坏音频，也避免重复计费请求。
         return runCatching { rawPost(base.trimEnd('/') + "/audio/speech", body, key, out) }.getOrDefault(false)
     }
 

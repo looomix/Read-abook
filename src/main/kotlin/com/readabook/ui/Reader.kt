@@ -9,6 +9,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,14 +25,18 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -40,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readabook.AppState
+import com.readabook.model.Chapter
 import java.io.File
 
 @Composable
@@ -54,13 +60,15 @@ fun ReaderScreen(state: AppState) {
     val fg = if (s.theme == "night") Color(0xFFCFCCC4) else Color(0xFF232323)
     val muted = if (s.theme == "night") Color(0xFF8C8A83) else Color(0xFF6E6A61)
 
-    var chrome by remember { mutableStateOf(true) }
+    var chrome by remember { mutableStateOf(!s.zenMode) }
+    var collapsedVolumes by remember { mutableStateOf(setOf<Int>()) }
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val focus = remember { FocusRequester() }
     val fontFamily = remember(s.fontPath) { readBookFont(s.fontPath) }
 
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(book.id) { state.refreshAnnotations() }
 
     val textStyle = remember(s.fontSize, s.lineHeight, s.fontFamily, s.fontPath, fg) {
         TextStyle(
@@ -92,9 +100,19 @@ fun ReaderScreen(state: AppState) {
         val widthPx = with(density) { contentWidth.toPx() }.toInt()
         val heightPx = with(density) { contentHeight.toPx() }.toInt()
 
-        val displayText = remember(state.chapterText, s.indent) {
-            PageBreaker.prepare(state.chapterText, s.indent)
+        val displayText = remember(state.chapterText, s.indent, s.replaceRules, s.convertTraditional) {
+            PageBreaker.prepare(state.applyTextTools(state.chapterText), s.indent)
         }
+        val spans = remember(displayText, state.highlights) {
+            com.readabook.notes.Notebook.spans(displayText, state.highlights)
+        }
+        fun relativeSpans(start: Int, end: Int) = spans.mapNotNull { (range, color) ->
+            if (range.first in start until end && range.last < end)
+                (range.first - start until range.last - start) to color
+            else null
+        }
+        fun relativeRange(range: IntRange?, start: Int, end: Int) =
+            range?.takeIf { it.first >= start && it.last < end }?.let { (it.first - start) until (it.last - start) }
         val pages = remember(displayText, textStyle, widthPx, heightPx, s.columns, s.pageMode, s.textAlignJustify) {
             if (s.pageMode == "scroll") listOf(Page(displayText))
             else PageBreaker.paginate(measurer, displayText, textStyle, widthPx, heightPx, s.columns, s.textAlignJustify)
@@ -112,38 +130,56 @@ fun ReaderScreen(state: AppState) {
         state.pageCount = total
 
         if (s.pageMode == "scroll") {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = padH, vertical = 56.dp)
-            ) {
-                Text(book.title, style = MaterialTheme.typography.titleLarge.copy(color = fg))
-                Spacer(Modifier.height(4.dp))
-                Text(chapterTitle(state), style = MaterialTheme.typography.labelLarge.copy(color = muted))
-                Spacer(Modifier.height(22.dp))
-                Text(highlighted(displayText, 0, state.ttsRange, textStyle), style = textStyle)
-                Spacer(Modifier.height(48.dp))
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = padH, vertical = 56.dp)
+                ) {
+                    Text(book.title, style = MaterialTheme.typography.titleLarge.copy(color = fg))
+                    Spacer(Modifier.height(4.dp))
+                    Text(chapterTitle(state), style = MaterialTheme.typography.labelLarge.copy(color = muted))
+                    Spacer(Modifier.height(22.dp))
+                    SelectableText(displayText, textStyle, spans, state.ttsRange,
+                        Modifier.blur(if (s.privacyMode) 8.dp else 0.dp)) { range ->
+                        state.selection = range
+                        state.selectedText = displayText.substring(range)
+                    }
+                    Spacer(Modifier.height(if (s.typewriterMode) 320.dp else 48.dp))
+                }
+                if (s.stickyTitle && s.readingRuler) {
+                    Box(Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.18f).height(1.dp).background(Palette.Brass.copy(alpha = 0.35f)))
+                }
+                if (s.stickyTitle) {
+                    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(bg.copy(alpha = 0.94f))
+                        .padding(horizontal = padH, vertical = 6.dp)) {
+                        Text(chapterTitle(state), style = MaterialTheme.typography.labelSmall.copy(color = muted),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         } else {
             val page = pages[state.pageIndex.coerceIn(0, pages.lastIndex)]
+            val leftOff = pageOffsets.getOrElse(state.pageIndex.coerceIn(0, pageOffsets.lastIndex)) { 0 }
+            val rightOff = leftOff + page.left.length
+            val blurMod = Modifier.blur(if (s.privacyMode) 8.dp else 0.dp)
             Box(Modifier.fillMaxSize().padding(vertical = padV), contentAlignment = Alignment.TopCenter) {
                 Row(Modifier.width(contentWidth)) {
-                    Text(
-                        highlighted(page.left, pageOffsets.getOrElse(state.pageIndex.coerceIn(0, pageOffsets.lastIndex)) { 0 }, state.ttsRange, textStyle),
-                        style = textStyle, modifier = Modifier.weight(1f)
-                    )
+                    SelectableText(page.left, textStyle, relativeSpans(leftOff, rightOff),
+                        relativeRange(state.ttsRange, leftOff, rightOff), blurMod.weight(1f)) { range ->
+                        state.selection = range
+                        state.selectedText = page.left.substring(range)
+                    }
                     if (page.right != null) {
                         Box(
                             Modifier.width(1.dp).fillMaxHeight().padding(top = 8.dp, bottom = 8.dp)
                                 .background(muted.copy(alpha = 0.2f))
                         )
                         Spacer(Modifier.width(16.dp))
-                        Text(
-                            highlighted(
-                                page.right,
-                                pageOffsets.getOrElse(state.pageIndex.coerceIn(0, pageOffsets.lastIndex)) { 0 } + page.left.length,
-                                state.ttsRange, textStyle
-                            ),
-                            style = textStyle, modifier = Modifier.weight(1f)
-                        )
+                        val rightEnd = rightOff + page.right.length
+                        SelectableText(page.right, textStyle, relativeSpans(rightOff, rightEnd),
+                            relativeRange(state.ttsRange, rightOff, rightEnd), blurMod.weight(1f)) { range ->
+                            state.selection = range
+                            state.selectedText = page.right.substring(range)
+                        }
                     }
                 }
             }
@@ -162,7 +198,7 @@ fun ReaderScreen(state: AppState) {
             })
         }
 
-        AnimatedVisibility(chrome, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(chrome && !s.zenMode, enter = fadeIn(), exit = fadeOut()) {
             Row(
                 Modifier.fillMaxWidth().align(Alignment.TopCenter)
                     .background(bg.copy(alpha = 0.97f))
@@ -188,7 +224,7 @@ fun ReaderScreen(state: AppState) {
             }
         }
 
-        AnimatedVisibility(chrome, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
+        AnimatedVisibility(chrome && !s.zenMode, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)) {
                 if (s.pageMode == "cover") {
                     LinearProgressIndicator(
@@ -216,6 +252,46 @@ fun ReaderScreen(state: AppState) {
 
         if (state.loadingText) {
             Box(Modifier.align(Alignment.Center)) { CircularProgressIndicator(Modifier.size(22.dp)) }
+        }
+
+        // 划词操作条：划线 / 查词 / 记笔记
+        if (state.selection != null && state.selectedText.isNotBlank()) {
+            Surface(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 108.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = if (s.theme == "night") Color(0xFF23272E) else Color(0xFFFBF7EC),
+                shadowElevation = 8.dp
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf("#C8A24A", "#7FA89B", "#B86B5B", "#7A86B8").forEach { color ->
+                        Box(Modifier.size(22.dp).clip(RoundedCornerShape(50)).background(hexColor(color))
+                            .clickable { state.addHighlight(state.selectedText, color) })
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text("查词", Modifier.clickable { state.lookupSelection() },
+                        style = MaterialTheme.typography.labelMedium.copy(color = Palette.Brass))
+                    Spacer(Modifier.width(12.dp))
+                    Text("记笔记", Modifier.clickable { state.noteOpen = true },
+                        style = MaterialTheme.typography.labelMedium.copy(color = Palette.Brass))
+                    Spacer(Modifier.width(12.dp))
+                    Text("取消", Modifier.clickable { state.selection = null; state.selectedText = "" },
+                        style = MaterialTheme.typography.labelMedium.copy(color = muted))
+                }
+            }
+        }
+        state.dictEntry?.let { entry ->
+            Surface(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 148.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = if (s.theme == "night") Color(0xFF23272E) else Color(0xFFFBF7EC),
+                shadowElevation = 8.dp
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text("${entry.word} ${entry.phonetic}", style = MaterialTheme.typography.titleMedium.copy(color = fg))
+                    Text(entry.meaning, style = MaterialTheme.typography.bodySmall.copy(color = muted))
+                    Text("来源：${entry.source}", style = MaterialTheme.typography.labelSmall.copy(color = muted))
+                }
+            }
         }
 
         if (state.ttsPlaying) {
@@ -265,7 +341,7 @@ fun ReaderScreen(state: AppState) {
                 LazyColumn(Modifier.heightIn(max = 170.dp)) {
                     items(state.findHits) { hit ->
                         Column(
-                            Modifier.fillMaxWidth().clickable { state.jumpTo(hit.chapterIndex) }.padding(vertical = 5.dp)
+                            Modifier.fillMaxWidth().clickable { state.jumpToHit(hit.chapterIndex, hit.offset) }.padding(vertical = 5.dp)
                         ) {
                             Text(hit.chapterTitle, style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary)
@@ -294,8 +370,30 @@ fun ReaderScreen(state: AppState) {
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
             }
+            val tocItems = remember(state.chapters, s.volumeFold, collapsedVolumes) {
+                val out = mutableListOf<Chapter>()
+                var fold = false
+                state.chapters.forEach { ch ->
+                    if (ch.volume && s.volumeFold) {
+                        fold = ch.index in collapsedVolumes
+                        out += ch
+                    } else if (!fold) out += ch
+                }
+                out
+            }
             LazyColumn(Modifier.fillMaxSize()) {
-                items(state.chapters, key = { it.index }) { ch ->
+                items(tocItems, key = { it.index }) { ch ->
+                    if (ch.volume && s.volumeFold) {
+                        Row(Modifier.fillMaxWidth().clickable {
+                            collapsedVolumes = if (ch.index in collapsedVolumes) collapsedVolumes - ch.index else collapsedVolumes + ch.index
+                        }.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (ch.index in collapsedVolumes) "▸" else "▾", color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(ch.title, style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                        }
+                        return@items
+                    }
                     val active = ch.index == state.chapterIndex
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
@@ -378,7 +476,24 @@ fun ReaderScreen(state: AppState) {
             }
             Text("只检索已读位置，不剧透后文", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f))
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+            var skillMenu by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(onClick = { skillMenu = true }, shape = RoundedCornerShape(8.dp)) {
+                    Text("技能：${state.skills.firstOrNull { it.id == s.activeSkill }?.name ?: "默认"}")
+                }
+                DropdownMenu(skillMenu, onDismissRequest = { skillMenu = false }) {
+                    DropdownMenuItem(text = { Text("默认伴读") }, onClick = {
+                        state.saveSettings { it.copy(activeSkill = "") }; skillMenu = false
+                    })
+                    state.skills.forEach { skill ->
+                        DropdownMenuItem(text = { Text(skill.name) }, onClick = {
+                            state.saveSettings { it.copy(activeSkill = skill.id) }; skillMenu = false
+                        })
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             Row {
                 listOf(
                     "伴读" to "你是一位耐心的中文伴读：回答控制在 150 字内，先给结论，再引用原文，不剧透。",
@@ -421,6 +536,19 @@ fun ReaderScreen(state: AppState) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+            }
+            if (state.refs.isNotEmpty()) {
+                Text("逐句引用校验", style = MaterialTheme.typography.labelSmall)
+                state.refs.take(5).forEach { r ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
+                        Text(if (r.verified) "✓" else "?", color = if (r.verified) Palette.Ink else Palette.Terracotta,
+                            style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.width(6.dp))
+                        Text(r.snippet.take(80), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), maxLines = 2,
+                            modifier = Modifier.clickable { if (r.chapterIndex >= 0) state.jumpTo(r.chapterIndex) })
+                    }
+                }
             }
             if (state.characters.isNotEmpty()) {
                 Text("人物卡 · ${state.characters.size}", style = MaterialTheme.typography.labelSmall)
@@ -468,7 +596,12 @@ fun ReaderScreen(state: AppState) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (content.isNotBlank()) state.addNote(chapterTitle(state), content)
+                    if (content.isNotBlank()) {
+                        val quote = if (state.selectedText.isNotBlank()) "「${state.selectedText.take(200)}」\n" else ""
+                        state.addNote(chapterTitle(state), quote + content)
+                    }
+                    state.selection = null
+                    state.selectedText = ""
                     state.noteOpen = false
                 }) { Text("保存") }
             },
@@ -542,16 +675,60 @@ private fun Drawer(onClose: () -> Unit, width: Int, content: @Composable ColumnS
 private fun chapterTitle(state: AppState): String =
     state.chapters.getOrNull(state.chapterIndex)?.title ?: "第 ${state.chapterIndex + 1} 章"
 
-/** 跟读高亮：只有落在当前片段交集内的字符才着色，其余原样输出。 */
-private fun highlighted(base: String, offset: Int, range: IntRange?, style: TextStyle): AnnotatedString {
-    val r = range ?: return AnnotatedString(base)
-    val s0 = (r.first - offset).coerceIn(0, base.length)
-    val e0 = (r.last + 1 - offset).coerceIn(0, base.length)
-    if (e0 <= s0) return AnnotatedString(base)
-    return buildAnnotatedString {
-        append(base)
-        addStyle(SpanStyle(background = Palette.Brass.copy(alpha = 0.32f)), s0, e0)
+/**
+ * 可选中的正文：拖动选取字符区间，松手后由外层弹出划线/查词操作条。
+ * 已有高亮、跟读高亮与临时选区共存于同一 AnnotatedString，避免多层 Text 叠加导致排版漂移。
+ */
+@Composable
+private fun SelectableText(
+    text: String,
+    style: TextStyle,
+    spans: List<Pair<IntRange, String>>,
+    ttsRange: IntRange?,
+    modifier: Modifier = Modifier,
+    onSelect: (IntRange) -> Unit
+) {
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var dragStart by remember { mutableStateOf(-1) }
+    var dragEnd by remember { mutableStateOf(-1) }
+
+    val annotated = remember(text, spans, ttsRange, dragStart, dragEnd) {
+        buildAnnotatedString {
+            append(text)
+            spans.forEach { (range, color) ->
+                runCatching {
+                    addStyle(SpanStyle(background = hexColor(color).copy(alpha = 0.26f)), range.first, range.last)
+                }
+            }
+            ttsRange?.let { r ->
+                val a = r.first.coerceIn(0, text.length)
+                val b = r.last.coerceIn(0, text.length)
+                if (b > a) addStyle(SpanStyle(background = Palette.Brass.copy(alpha = 0.32f)), a, b)
+            }
+            if (dragStart >= 0 && dragEnd > dragStart) {
+                addStyle(SpanStyle(background = Palette.Ink.copy(alpha = 0.20f)), dragStart, dragEnd)
+            }
+        }
     }
+
+    Text(
+        annotated,
+        style = style,
+        onTextLayout = { layout = it },
+        modifier = modifier
+            .pointerInput(text) {
+                fun indexAt(p: Offset) = layout?.getOffsetForPosition(p)?.coerceIn(0, text.length) ?: 0
+                detectDragGestures(
+                    onDragStart = { p -> dragStart = indexAt(p); dragEnd = dragStart },
+                    onDrag = { change, _ -> dragEnd = indexAt(change.position) },
+                    onDragEnd = {
+                        if (dragStart >= 0 && dragEnd > dragStart) onSelect(dragStart..dragEnd)
+                        dragStart = -1; dragEnd = -1
+                    },
+                    onDragCancel = { dragStart = -1; dragEnd = -1 }
+                )
+            }
+    )
 }
 
 /** 字体文件加载：失败就回落到内置字体，不影响阅读。 */

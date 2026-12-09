@@ -118,7 +118,7 @@ object I18n {
         "ai.summary" to "Chapter summary",
         "ai.ask" to "Ask",
         "ai.thinking" to "Thinking…",
-        "about.title" to "About Read a book",
+        "about.title" to "About Read abook",
         "about.version" to "Version %s · local-first clean reader shell",
         "about.legal" to "This software provides no book sources and hosts no content. Every source is imported by the user, who is solely responsible for its origin and legality. The software only offers rule parsing, text rendering and local management; it holds no rights in, and bears no obligation for, third-party content."
     )
@@ -218,7 +218,7 @@ object I18n {
         "ai.summary" to "本章摘要",
         "ai.ask" to "提问",
         "ai.thinking" to "思考中…",
-        "about.title" to "关于 Read a book",
+        "about.title" to "关于 Read abook",
         "about.version" to "版本 %s · 本地优先的纯净阅读壳",
         "about.legal" to "本软件不提供、不内置、不托管任何书源与书籍内容。所有书源均由使用者自行导入，" +
             "其来源与合法性由使用者自行负责。软件仅提供规则解析、文本渲染与本地管理能力，" +

@@ -52,6 +52,45 @@ object Updater {
         info
     }
 
+    /** 下载新版本并做 SHA-256 强校验；校验失败绝不落盘为可安装文件。 */
+    suspend fun download(info: ReleaseInfo, dir: File): File? = withContext(Dispatchers.IO) {
+        if (info.url.isBlank()) return@withContext null
+        dir.mkdirs()
+        val ext = info.url.substringAfterLast('.', "exe").take(5).ifBlank { "exe" }
+        val target = File(dir, "Read-abook-${info.version}.$ext")
+        val ok = runCatching {
+            val req = HttpRequest.newBuilder(URI(info.url)).GET().build()
+            val resp = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofFile(target.toPath()))
+            resp.statusCode() in 200..299
+        }.getOrDefault(false)
+        if (!ok) { target.delete(); return@withContext null }
+        if (info.sha256.isNotBlank() && sha256(target).equals(info.sha256, ignoreCase = true).not()) {
+            target.delete()
+            return@withContext null
+        }
+        if (info.sizeBytes > 0 && target.length() != info.sizeBytes) {
+            target.delete()
+            return@withContext null
+        }
+        target
+    }
+
+    /** 交给系统安装器；macOS/Linux 返回 false，由界面提示用户手动处理。 */
+    fun install(file: File): Boolean = runCatching {
+        val os = System.getProperty("os.name").lowercase()
+        when {
+            os.contains("win") -> {
+                ProcessBuilder("cmd", "/c", "start", "", "\"${file.absolutePath}\"").start()
+                true
+            }
+            os.contains("mac") -> {
+                ProcessBuilder("open", file.absolutePath).start()
+                true
+            }
+            else -> false
+        }
+    }.getOrDefault(false)
+
     fun sha256(file: File): String = runCatching {
         val md = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->

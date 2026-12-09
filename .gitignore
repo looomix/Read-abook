@@ -13,6 +13,8 @@ dist/
 *.tar.gz
 *.apk
 *.msi
+*.jks
+*.keystore
 
 # 本地配置与数据
 local.properties
@@ -21,6 +23,7 @@ android/local.properties
 *.iml
 .readabook/
 app.log
+*.log
 
 # 系统与编辑器
 .DS_Store

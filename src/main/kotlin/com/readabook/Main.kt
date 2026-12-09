@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
+import androidx.compose.ui.res.painterResource
 import com.readabook.core.AppLog
 import com.readabook.store.Store
 import com.readabook.sync.Sync
@@ -24,8 +25,9 @@ fun main(args: Array<String>) {
             println("文件不存在：${f.absolutePath}")
             return
         }
-        val book = com.readabook.library.Library.importTxt(store, f)
-        println("已导入：${book.title}，${store.chapters(book.id).size} 章")
+        val imported = runCatching { com.readabook.format.Importer.import(store, f) }.getOrNull()
+        val book = imported?.book ?: com.readabook.library.Library.importTxt(store, f)
+        println("已导入：${book.title}（${book.format}），${store.chapters(book.id).size} 章")
         store.close()
         return
     }
@@ -40,14 +42,14 @@ fun main(args: Array<String>) {
     application {
         Window(
             onCloseRequest = {
-                state.stopTts()
                 state.flushSession()
+                state.shutdown()
                 Sync.stopLanServer()
-                store.close()
                 exitApplication()
             },
-            title = "Read a book",
-            state = WindowState(size = DpSize(1280.dp, 860.dp))
+            title = "Read abook",
+            icon = painterResource("icon.png"),
+            state = WindowState(size = DpSize(1360.dp, 900.dp))
         ) {
             AppRoot(state)
         }

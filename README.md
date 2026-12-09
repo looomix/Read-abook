@@ -1,6 +1,8 @@
-# Read a book
+<p align="center"><img src="assets/icon-256.png" alt="Read abook" width="128"></p>
 
-本地优先的纯净阅读客户端：书源由使用者自行导入，书籍与阅读数据只落在本机，支持听书、防剧透伴读与多端进度接力。
+# Read abook
+
+本地优先的纯净阅读客户端：书源由使用者自行导入，书籍与阅读数据只落在本机。支持 9 种格式、划线标注、知识图谱、本地嵌入检索、听书与多端进度接力。版本 1.0.0。
 
 > 本软件**不内置、不提供、不托管、不分发任何书源或书籍内容**。首次启动书源列表为空，需使用者自行导入其有权使用的来源。软件本身不提供内容搜索服务，仅按使用者导入的规则在本地发起请求并显示返回结果。
 
@@ -8,37 +10,52 @@
 
 | 平台 | 形态 | 状态 |
 |---|---|---|
-| Windows 10/11 x64 | 便携包（`ReadABook.exe` + 内置运行时，免安装） | 已构建、实机运行验证 |
-| Linux x64 | jpackage 可运行目录 | 已构建、实机运行验证 |
-| Android 8.0+（minSdk 26） | `app-debug.apk` | 已构建、规则引擎端到端测试通过，未做真机 UI 回归 |
+| Windows 10/11 x64 | MSI 安装包 + 便携包（`Readabook.exe` + 内置运行时） | 支持 |
+| macOS（Intel / Apple Silicon） | DMG（需 macOS 本机打包） | 构建配置已就绪 |
+| Linux x64 | DEB / jpackage 可运行目录 | 支持 |
+| Android 8.0+（minSdk 24） | `read-abook-1.0.0.apk`（已签名，可直接安装） | 支持 |
 
-桌面端与 Android 端共用同一套书源规则引擎（`model` / `rule`），网络、存储、语音按平台各自实现。Android 端当前不含 WebDAV 同步、AI 伴读与人物卡。
+桌面端与 Android 端共用同一套书源规则引擎（`model` / `rule`），网络、存储、语音按平台各自实现。Web、iOS 与鸿蒙端尚未提供原生构建。
 
 ## 功能
 
-- **书源**：兼容 Legado 风格的 CSS / XPath / JSONPath / `@js:` / `:` 正则列表规则，支持 `preUpdateJs`、`isVolume`、多段 `replaceRegex` 替换链；导入前计算差异（新增 / 更新 / 指纹冲突），逐条做静态校验与三关键词试跑；单源「试跑」展示每步命中结果；失败按超时 / 403 / 限流 / 人机校验 / 规则空分类；按域名限速并对失败请求退避重试。
-- **阅读**：按真实行盒测量切页（非按字数估算），行首行尾禁则、广告行剔除、首行缩进；单栏 / 双栏 / 滚动三种模式；字号、行距、段距、页边距可调；支持导入字体文件；三套纸色与夜间模式。
-- **书架**：继续阅读卡片、段落锚点进度、今日与近 7 天字数时长统计、移除书籍。
-- **检索与标注**：全书搜索定位、书签、笔记。
-- **听书**：按引号切分旁白与对话并切换音色，合成队列预取避免播放空档，支持暂停 / 继续 / 停止，Edge → 系统语音 → OpenAI 三级降级；播放时当前句在正文中高亮。
-- **伴读**：向量 + BM25 混合检索，只索引已读章节（硬性防剧透），回答附章节引用可跳转，三种人格模板，本章摘要，同问缓存，可生成人物卡并跳转对应章节。
-- **接力**：局域网直连（二维码 + 6 位配对码，除 `/info` 外所有接口校验口令，缺失返回 401），支持全量拉取、增量拉取（`rev` 游标）与推送；WebDAV 跨网络同步，合并以较新者为准并统计冲突；WebDAV 口令经 PBKDF2 派生后 AES-GCM 加密。
-- **维护**：自检面板（目录 / 数据库 / 缓存 / 磁盘 / 崩溃记录）、一键导出脱敏诊断包、崩溃日志落盘、发布信息检查（读取 `release.json` 比对版本后跳转发布页）、下载物 SHA-256 校验工具。
-- **界面**：中文 / English 双语切换。
+- **多格式导入**：TXT / Markdown / EPUB / PDF / MOBI / AZW3 / FB2 / CHM；EPUB 保留插图与章节 HTML，PDF 提取文字层，MOBI/AZW3 内置 PalmDOC 解压，CHM 调用系统 hh.exe 反编译。编码自动嗅探（UTF-8 / GB18030 / Big5）。
+- **书源**：兼容 Legado 风格 CSS / XPath / JSONPath / `@js:` / 正则列表规则；导入差异预览、静态校验、三关键词试跑、失败归类、按域限速与退避；书源订阅、分享导出、AI 辅助修复规则。
+- **阅读**：真实行盒切页、行首行尾禁则、广告行剔除；单栏 / 双栏 / 滚动；字号行距段距页边距可调、自定义字体、三套纸色与夜间模式；禅模式、打字机模式、阅读尺、粘性章标题、卷折叠、隐私模糊模式、自定义快捷键。
+- **标注与知识**：拖选划线四色高亮、笔记锚点到章节与字符偏移、全书搜索并跳转到命中位置；笔记/高亮导出 Markdown 与 JSON（可批量导出供 Obsidian / Notion 使用）；人物卡、共现知识图谱、人物时间线；划词查词与 AI 翻译。
+- **书架**：继续阅读卡片、分类筛选、阅读热力图、连续天数、今日与近 7 天统计。
+- **听书**：旁白/对话分角色音色、音色映射与朗读过滤规则、定时停止、整章音频导出 zip、ffmpeg 倍速不变调；默认系统语音离线可用，OpenAI 兼容接口按需配置；Edge 引擎不内置第三方令牌，只有设置环境变量 `READABOOK_EDGE_TOKEN` 后才启用，失败自动回落系统语音；播放句正文高亮。
+- **伴读**：本地字符 n-gram 嵌入（无需 Key、零外传）+ BM25 混合检索；只索引已读章节，硬性防剧透；逐句引用自动回原文校验并标记 ✓/?；跨书/系列问答；AI 技能模板与自定义提示词；简繁转换、乱码修复、文本替换与清洗。
+- **接力与安全**：局域网二维码配对（6 位码，除 `/info` 外全部校验）、全量/增量同步、WebDAV 自动后台同步、冲突可视化处理；整书离线包导入导出、全量 zip 备份；OPDS 1.2 目录与 KOSync 风格进度接口；WebDAV 口令/API Key 使用 AES-GCM 静态加密，不明文落库；凭据传输另有 PBKDF2 派生加密。
+- **更新**：读取 `release.json` 比对版本、下载后强制 SHA-256 与大小校验，校验通过才提供安装入口。
+- **界面**：重新设计的信息架构（阅读 / 知识 / 系统三组导航）、设置页二级分类、纸墨配色、中文 / English 双语；品牌图标含展开书页与 R/a 字标及完整 "Read abook" 字样。
 
 ## 运行与构建
 
 ```bash
 ./gradlew run                    # 开发运行
 ./gradlew test                   # 单元 + 端到端测试（本地假站点跑通 搜索→详情→目录→正文）
-./gradlew createDistributable    # 生成可运行目录 build/compose/binaries/main/app/ReadABook
-./gradlew packageDeb             # Debian 安装包（可选，需 dpkg）
-build/compose/binaries/main/app/ReadABook/bin/ReadABook --import book.txt   # 无界面导入 TXT
+./gradlew createDistributable    # 生成可运行目录 build/compose/binaries/main/app/Readabook
+./gradlew packageMsi             # Windows MSI 安装包
+./gradlew packageDeb             # Debian 安装包（需 dpkg）
+build/compose/binaries/main/app/Readabook/bin/Readabook --import book.epub   # 无界面导入（支持全部格式）
+python scripts/generate_icon.py  # 重新生成图标资源（需 Pillow）
 ```
 
-Windows 便携包：在 Windows 上用 JDK 21 执行 `scripts/build-windows.ps1 -JdkHome <JDK路径> -JreHome <JRE路径>`，脚本用 jpackage 生成带 `ReadABook.exe` 的应用目录（内置运行时，免安装）。
+Windows 便携包：用 JDK 21 执行 `scripts/build-windows.ps1 -JdkHome <JDK路径> -JreHome <JRE路径>`，脚本用 jpackage 生成带 `Readabook.exe` 的应用目录（内置运行时，免安装）。
 
-Android：工程源码在 `android/`，需自备 Android SDK 并在 `android/local.properties` 写入 `sdk.dir`，再执行 `./gradlew :app:assembleDebug`。
+Android：工程源码在 `android/`。先在 `android/local.properties` 写入 `sdk.dir`，然后：
+
+```bash
+cd android
+./gradlew assembleDebug          # 调试包（自带 debug 签名，可直接安装）
+./gradlew assembleRelease        # 发布包（需签名配置，见下）
+```
+
+发布包签名从 `android/local.properties` 或环境变量读取，四项均可覆盖：
+`readabook.storeFile`、`readabook.storePassword`、`readabook.keyAlias`、`readabook.keyPassword`
+（对应环境变量 `READABOOK_STORE_FILE` / `READABOOK_STORE_PASSWORD` / `READABOOK_KEY_ALIAS` / `READABOOK_KEY_PASSWORD`）。
+未配置密钥库时 `assembleRelease` 仍会产出未签名包，不影响调试构建。密钥库与 `local.properties` 均已被 `.gitignore` 排除，不要提交到仓库。
 
 打包注意：jpackage 运行镜像必须包含 `java.sql`、`java.net.http`、`jdk.httpserver` 三个模块，否则局域网配对服务启动会抛 `NoClassDefFoundError`（桌面 `build.gradle.kts` 已配置）。
 
@@ -52,20 +69,25 @@ core/src/main/kotlin/com/readabook/
   source/      导入、校验、搜索、目录、正文、试跑、巡检
   store/       SQLite：源 / 书 / 章 / 进度 / 笔记 / 书签 / 缓存 / 统计 / 变更日志 / 人物卡
   library/     TXT 分章与章节取文
-  tts/         分句、合成、播放
+  format/      多格式导入（EPUB/PDF/MOBI/FB2/CHM…）与资源提取
+  studio/      本地嵌入、引用校验、知识图谱、文本工具、AI 技能
+  notes/       划线、笔记导出、词典、阅读统计
+  security/    凭据 AES-GCM 静态加密
+  tts/         分句、合成、播放、定时停止、音频导出
   ai/          检索索引与伴读
-  sync/        局域网配对、增量合并、WebDAV
-  update/      发布信息比对与校验
+  sync/        局域网配对、增量合并、WebDAV、备份、OPDS
+  update/      发布信息比对、下载与 SHA-256 校验
   core/        自检与诊断
 src/main/kotlin/com/readabook/
   AppState.kt  应用状态机
-  ui/          Compose 界面（书架 / 找书 / 书源 / 设置 / 阅读器）
+  ui/          Compose 界面（书架 / 找书 / 书源 / 笔记 / 图谱 / 工具 / 设置 / 阅读器）
   i18n/        中英文案
   Main.kt      入口与命令行参数
+assets/        品牌图标（SVG 源文件 + 多尺寸 PNG + ICO）
 android/       Android 端（OkHttp + SQLiteOpenHelper + 系统 TTS）
 ```
 
-数据目录：Windows `%USERPROFILE%\.readabook`，Linux `~/.readabook`，内含 `readabook.db`、缓存目录与 `app.log`。删除该目录即清除全部本地数据。
+数据目录：Windows `%USERPROFILE%\.readabook`，Linux `~/.readabook`，内含 `readabook.db`、`.vault` 密钥文件、缓存目录与 `app.log`。删除该目录即清除全部本地数据（同时失去已加密凭据的解密能力）。
 
 ## 许可
 

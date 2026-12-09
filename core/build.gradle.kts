@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.readabook"
-version = "0.2.0"
+version = "1.0.0"
 
 base { archivesName.set("readabook-core") }
 
@@ -18,6 +18,7 @@ dependencies {
     api("org.jsoup:jsoup:1.18.1")
     api("org.xerial:sqlite-jdbc:3.46.1.0")
     api("com.google.zxing:core:3.5.3")
+    api("org.apache.pdfbox:pdfbox:3.0.3")
 }
 
 tasks.withType<Test> { useJUnit() }

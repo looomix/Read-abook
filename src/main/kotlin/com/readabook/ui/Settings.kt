@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.readabook.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,53 +12,90 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.readabook.AppState
 import com.readabook.i18n.I18n
 import com.readabook.i18n.Lang
 import com.readabook.sync.Pairing
-import androidx.compose.ui.unit.dp
-import com.readabook.AppState
+import kotlinx.coroutines.launch
 import java.awt.Desktop
 import java.io.File
 
+private enum class Category { READING, AUDIO, AI, SYNC, DATA }
+
 @Composable
 fun SettingsScreen(state: AppState) {
-    var lanHost by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf(Category.READING) }
     var aboutOpen by remember { mutableStateOf(false) }
+    var lanHost by remember { mutableStateOf("") }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 32.dp)) {
-        PageHeader("PREFERENCES", I18n.t("settings.title"), I18n.t("settings.subtitle")) {
+    Row(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 28.dp)) {
+        Column(Modifier.width(150.dp).padding(end = 16.dp)) {
+            Text("偏好设置", style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(18.dp))
+            listOf(
+                Category.READING to "阅读", Category.AUDIO to "听书", Category.AI to "AI 伴读",
+                Category.SYNC to "同步与书源", Category.DATA to "数据与更新"
+            ).forEach { (c, label) ->
+                val selected = category == c
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
+                        .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.11f) else Color.Transparent)
+                        .clickable { category = c }.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(label, style = MaterialTheme.typography.bodyLarge,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                }
+                Spacer(Modifier.height(3.dp))
+            }
+            Spacer(Modifier.weight(1f))
             TextButton(onClick = { aboutOpen = true }) { Text("关于与声明") }
         }
-        Spacer(Modifier.height(20.dp))
 
-        state.crashNotice?.let {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("上次运行时发生过异常，可以导出诊断包反馈。", Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { state.exportDiagnostics() }) { Text("导出") }
-                    TextButton(onClick = { state.clearCrashNotice() }) { Text("忽略") }
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(when (category) {
+                    Category.READING -> "阅读与排版"
+                    Category.AUDIO -> "听书与朗读"
+                    Category.AI -> "AI 伴读与技能"
+                    Category.SYNC -> "同步、书源与配对"
+                    Category.DATA -> "备份、诊断与更新"
+                }, style = MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.weight(1f))
+                Text("Read abook v${com.readabook.APP_VERSION}", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f))
+            }
+            Spacer(Modifier.height(18.dp))
+
+            state.crashNotice?.let {
+                Surface(shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("上次运行发生过异常，可导出诊断包反馈。", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { state.exportDiagnostics() }) { Text("导出") }
+                        TextButton(onClick = { state.clearCrashNotice() }) { Text("忽略") }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                item {
+                    when (category) {
+                        Category.READING -> ReadingSettings(state)
+                        Category.AUDIO -> AudioSettings(state)
+                        Category.AI -> AiSettings(state)
+                        Category.SYNC -> SyncSettings(state, lanHost) { lanHost = it }
+                        Category.DATA -> DataSettings(state)
+                    }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-        }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            item { ReadingSettings(state) }
-            item { TtsSettings(state) }
-            item { AiSettings(state) }
-            item { SyncSettings(state, lanHost, { lanHost = it }) }
-            item { PairingSettings(state) }
-            item { UpdateSettings(state) }
-            item { DataSettings(state) }
         }
     }
 
@@ -65,10 +103,10 @@ fun SettingsScreen(state: AppState) {
         AlertDialog(
             onDismissRequest = { aboutOpen = false },
             confirmButton = { TextButton(onClick = { aboutOpen = false }) { Text("知道了") } },
-            title = { Text("关于 Read a book") },
+            title = { Text("关于 Read abook") },
             text = {
                 Column {
-                    Text("版本 0.1.0 · 本地优先的纯净阅读壳", style = MaterialTheme.typography.bodyMedium)
+                    Text("版本 ${com.readabook.APP_VERSION} · 本地优先的纯净阅读器", style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(12.dp))
                     Text(
                         "本软件不提供、不内置、不托管任何书源与书籍内容。所有书源均由使用者自行导入，" +
@@ -90,7 +128,7 @@ private fun Section(title: String, caption: String, content: @Composable ColumnS
         Spacer(Modifier.height(2.dp))
         Text(caption, style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f))
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
         content()
     }
 }
@@ -98,7 +136,7 @@ private fun Section(title: String, caption: String, content: @Composable ColumnS
 @Composable
 private fun Labeled(label: String, hint: String = "", control: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.width(190.dp)) {
+        Column(Modifier.width(180.dp)) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
             if (hint.isNotBlank()) Text(hint, style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
@@ -110,92 +148,120 @@ private fun Labeled(label: String, hint: String = "", control: @Composable () ->
 @Composable
 private fun ReadingSettings(state: AppState) {
     val s = state.settings
-    Section("阅读", "排版直接影响长时间阅读的舒适度") {
-        Labeled("字号", "${s.fontSize.toInt()} pt") {
-            SettingSlider(s.fontSize, 14f..30f) { v -> state.saveSettings { it.copy(fontSize = v) } }
-        }
-        Labeled("行距", String.format("%.2f 倍", s.lineHeight)) {
-            SettingSlider(s.lineHeight, 1.3f..2.6f) { v -> state.saveSettings { it.copy(lineHeight = v) } }
-        }
-        Labeled("段距", String.format("%.1f 行", s.paragraphSpacing)) {
-            SettingSlider(s.paragraphSpacing, 0.2f..1.8f) { v -> state.saveSettings { it.copy(paragraphSpacing = v) } }
-        }
-        Labeled("字体", if (s.fontPath.isBlank()) "内置字体" else File(s.fontPath).name) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ChoiceChip("宋体", s.fontFamily == "serif") { state.saveSettings { it.copy(fontFamily = "serif") } }
-                Spacer(Modifier.width(8.dp))
-                ChoiceChip("黑体", s.fontFamily == "sans") { state.saveSettings { it.copy(fontFamily = "sans") } }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(onClick = {
-                    pickFont()?.let { f -> state.saveSettings { it.copy(fontPath = f.absolutePath) } }
-                }, shape = RoundedCornerShape(9.dp)) { Text("导入字体") }
-                if (s.fontPath.isNotBlank()) {
-                    Spacer(Modifier.width(6.dp))
-                    TextButton(onClick = { state.saveSettings { it.copy(fontPath = "") } }) { Text("清除") }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Section("基础排版", "字号、行距、字体与主题") {
+            Labeled("字号", "${s.fontSize.toInt()} pt") { SettingSlider(s.fontSize, 14f..30f) { v -> state.saveSettings { it.copy(fontSize = v) } } }
+            Labeled("行距", String.format("%.2f 倍", s.lineHeight)) { SettingSlider(s.lineHeight, 1.3f..2.6f) { v -> state.saveSettings { it.copy(lineHeight = v) } } }
+            Labeled("段距", String.format("%.1f 行", s.paragraphSpacing)) { SettingSlider(s.paragraphSpacing, 0.2f..1.8f) { v -> state.saveSettings { it.copy(paragraphSpacing = v) } } }
+            Labeled("字体", if (s.fontPath.isBlank()) "内置字体" else File(s.fontPath).name) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ChoiceChip("宋体", s.fontFamily == "serif") { state.saveSettings { it.copy(fontFamily = "serif") } }
+                    Spacer(Modifier.width(8.dp))
+                    ChoiceChip("黑体", s.fontFamily == "sans") { state.saveSettings { it.copy(fontFamily = "sans") } }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = { pickFont()?.let { f -> state.saveSettings { it.copy(fontPath = f.absolutePath) } } },
+                        shape = RoundedCornerShape(9.dp)) { Text("导入字体") }
+                    if (s.fontPath.isNotBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(onClick = { state.saveSettings { it.copy(fontPath = "") } }) { Text("清除") }
+                    }
                 }
             }
-        }
-        Labeled("两端对齐") {
-            SoftSwitch(s.textAlignJustify) { v -> state.saveSettings { it.copy(textAlignJustify = v) } }
-        }
-        Labeled("首行缩进") {
-            SoftSwitch(s.indent) { v -> state.saveSettings { it.copy(indent = v) } }
-        }
-        Labeled("夜间模式") {
-            SoftSwitch(state.dark) { state.dark = it }
-        }
-        Labeled(I18n.t("settings.language")) {
-            Row {
-                Lang.entries.forEach { l ->
+            Labeled("主题") {
+                Row {
+                    listOf("paper" to "纸白", "sepia" to "米黄", "night" to "夜间").forEach { (k, label) ->
+                        ChoiceChip(label, s.theme == k) { state.saveSettings { it.copy(theme = k) } }
+                        Spacer(Modifier.width(8.dp))
+                    }
+                }
+            }
+            Labeled("翻页") {
+                Row {
+                    ChoiceChip("覆盖", s.pageMode == "cover") { state.saveSettings { it.copy(pageMode = "cover") } }
+                    Spacer(Modifier.width(8.dp))
+                    ChoiceChip("滚动", s.pageMode == "scroll") { state.saveSettings { it.copy(pageMode = "scroll") } }
+                }
+            }
+            Labeled("两端对齐") { SoftSwitch(s.textAlignJustify) { enabled -> state.saveSettings { it.copy(textAlignJustify = enabled) } } }
+            Labeled("首行缩进") { SoftSwitch(s.indent) { enabled -> state.saveSettings { it.copy(indent = enabled) } } }
+            Labeled("界面深色") { SoftSwitch(state.dark) { state.dark = it } }
+            Labeled(I18n.t("settings.language")) {
+                Row { Lang.entries.forEach { l ->
                     ChoiceChip(l.label, I18n.of(s.language) == l) { state.saveSettings { it.copy(language = l.code) } }
                     Spacer(Modifier.width(8.dp))
-                }
+                } }
             }
         }
-        Labeled("翻页", "覆盖式按页翻，滚动式连续读") {
-            Row {
-                ChoiceChip("覆盖", s.pageMode == "cover") { state.saveSettings { it.copy(pageMode = "cover") } }
-                Spacer(Modifier.width(8.dp))
-                ChoiceChip("滚动", s.pageMode == "scroll") { state.saveSettings { it.copy(pageMode = "scroll") } }
+        Section("阅读模式", "为长时间阅读提供更干净的界面") {
+            Labeled("禅模式", "隐藏工具栏与进度条") { SoftSwitch(s.zenMode) { enabled -> state.saveSettings { it.copy(zenMode = enabled) } } }
+            Labeled("打字机模式", "当前行保持在视线焦点") { SoftSwitch(s.typewriterMode) { enabled -> state.saveSettings { it.copy(typewriterMode = enabled) } } }
+            Labeled("阅读尺", "淡化当前行以上文本") { SoftSwitch(s.readingRuler) { enabled -> state.saveSettings { it.copy(readingRuler = enabled) } } }
+            Labeled("粘性章标题", "滚动时保留章节名") { SoftSwitch(s.stickyTitle) { enabled -> state.saveSettings { it.copy(stickyTitle = enabled) } } }
+            Labeled("卷分组折叠", "目录中按卷折叠") { SoftSwitch(s.volumeFold) { enabled -> state.saveSettings { it.copy(volumeFold = enabled) } } }
+            Labeled("隐私模式", "模糊正文，防旁人窥视") { SoftSwitch(s.privacyMode) { enabled -> state.saveSettings { it.copy(privacyMode = enabled) } } }
+            Labeled("快捷键", "JSON 覆盖默认键位") {
+                OutlinedTextField(value = s.keyBindings, onValueChange = { v -> state.saveSettings { it.copy(keyBindings = v) } },
+                    modifier = Modifier.fillMaxWidth().height(70.dp), shape = RoundedCornerShape(9.dp))
+            }
+        }
+        Section("文本工具", "导入时自动清洗，也可在工具箱手动处理") {
+            Labeled("繁体输出") { SoftSwitch(s.convertTraditional) { enabled -> state.saveSettings { it.copy(convertTraditional = enabled) } } }
+            Labeled("替换规则", "每行：正则 => 新文本") {
+                OutlinedTextField(value = s.replaceRules, onValueChange = { v -> state.saveSettings { it.copy(replaceRules = v) } },
+                    modifier = Modifier.fillMaxWidth().height(80.dp), shape = RoundedCornerShape(9.dp))
             }
         }
     }
 }
 
 @Composable
-private fun TtsSettings(state: AppState) {
+private fun AudioSettings(state: AppState) {
     val s = state.settings
-    Section("听书", "Edge 音色自然，系统语音可离线兜底") {
-        Labeled("引擎") {
-            Row {
-                listOf("edge" to "Edge", "system" to "系统", "openai" to "OpenAI").forEach { (k, label) ->
-                    ChoiceChip(label, s.ttsEngine == k) { state.saveSettings { it.copy(ttsEngine = k) } }
-                    Spacer(Modifier.width(8.dp))
-                }
-            }
-        }
-        Labeled("音色", "点选即用，也可手填") {
-            Column {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Section("朗读引擎", "系统语音离线可用；Edge 需提供自有凭据；OpenAI 兼容接口需配置地址与密钥") {
+            Labeled("引擎") {
                 Row {
-                    com.readabook.tts.Tts.edgeVoices.take(3).forEach { (id, label) ->
-                        ChoiceChip(label.substringBefore(" ·"), s.ttsVoice == id) {
-                            state.saveSettings { it.copy(ttsVoice = id) }
-                        }
-                        Spacer(Modifier.width(6.dp))
+                    listOf("edge" to "Edge", "system" to "系统", "openai" to "OpenAI").forEach { (k, label) ->
+                        ChoiceChip(label, s.ttsEngine == k) { state.saveSettings { it.copy(ttsEngine = k) } }
+                        Spacer(Modifier.width(8.dp))
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = s.ttsVoice, onValueChange = { v -> state.saveSettings { it.copy(ttsVoice = v) } },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(9.dp)
-                )
+            }
+            Labeled("音色") {
+                OutlinedTextField(value = s.ttsVoice, onValueChange = { v -> state.saveSettings { it.copy(ttsVoice = v) } },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(9.dp))
+            }
+            Labeled("语速", String.format("%.2f 倍", s.ttsRate)) { SettingSlider(s.ttsRate, 0.6f..1.8f) { v -> state.saveSettings { it.copy(ttsRate = v) } } }
+            Labeled("分角色朗读") { SoftSwitch(s.ttsRoleSwitch) { enabled -> state.saveSettings { it.copy(ttsRoleSwitch = enabled) } } }
+            Labeled("角色音色", "每行：角色=音色ID") {
+                OutlinedTextField(value = s.roleVoices, onValueChange = { v -> state.saveSettings { it.copy(roleVoices = v) } },
+                    modifier = Modifier.fillMaxWidth().height(80.dp), shape = RoundedCornerShape(9.dp))
+            }
+            Labeled("朗读过滤", "每行一条正则，命中即跳过") {
+                OutlinedTextField(value = s.ttsFilters, onValueChange = { v -> state.saveSettings { it.copy(ttsFilters = v) } },
+                    modifier = Modifier.fillMaxWidth().height(80.dp), shape = RoundedCornerShape(9.dp))
             }
         }
-        Labeled("语速", String.format("%.2f 倍", s.ttsRate)) {
-            SettingSlider(s.ttsRate, 0.6f..1.8f) { v -> state.saveSettings { it.copy(ttsRate = v) } }
+        Section("定时停止", "当前 ${state.sleepRemain} 分钟") {
+            Row {
+                listOf(15, 30, 45, 60).forEach { m ->
+                    OutlinedButton(onClick = { state.startSleep(m) }, shape = RoundedCornerShape(9.dp)) { Text("$m 分钟") }
+                    Spacer(Modifier.width(8.dp))
+                }
+                TextButton(onClick = { state.cancelSleep() }) { Text("取消") }
+            }
         }
-        Labeled("分角色朗读", "按引号识别旁白与对话，自动换音色") {
-            SoftSwitch(s.ttsRoleSwitch) { v -> state.saveSettings { it.copy(ttsRoleSwitch = v) } }
+        Section("导出音频", "逐段合成后打包为 zip") {
+            state.currentBook?.let { book ->
+                OutlinedButton(onClick = {
+                    pickSaveFile("${book.title}-audio", "zip")?.let { f ->
+                        state.scope.launch {
+                            val r = com.readabook.tts.Audio.exportChapter(state.store, book.id, state.chapterIndex, state.settings, target = f)
+                            state.toast(r.second)
+                        }
+                    }
+                }, shape = RoundedCornerShape(9.dp)) { Text("导出当前章音频") }
+            } ?: Text("先打开一本书", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -203,22 +269,42 @@ private fun TtsSettings(state: AppState) {
 @Composable
 private fun AiSettings(state: AppState) {
     val s = state.settings
-    Section("AI 伴读", "OpenAI 兼容协议；本地 Ollama 也可") {
-        Labeled("接口地址") {
-            Field(s.aiBaseUrl, "http://127.0.0.1:11434/v1") { v -> state.saveSettings { it.copy(aiBaseUrl = v) } }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Section("模型接口", "OpenAI 兼容；本地 Ollama 也可留空 Key") {
+            Labeled("接口地址") { Field(s.aiBaseUrl, "http://127.0.0.1:11434/v1") { v -> state.saveSettings { it.copy(aiBaseUrl = v) } } }
+            Labeled("API Key", "静态加密保存，不明文落库") {
+                SecretField(s.aiApiKey, "sk-… / ollama") { v -> state.saveSettings { it.copy(aiApiKey = v) } }
+            }
+            Labeled("对话模型") { Field(s.aiModel, "gpt-4o-mini / qwen2.5") { v -> state.saveSettings { it.copy(aiModel = v) } } }
+            Labeled("向量模型") { Field(s.aiEmbedModel, "text-embedding-3-small") { v -> state.saveSettings { it.copy(aiEmbedModel = v) } } }
+            Labeled("本地嵌入", "无 Key 也能检索，零外传") { SoftSwitch(s.localEmbedding) { enabled -> state.saveSettings { it.copy(localEmbedding = enabled) } } }
         }
-        Labeled("API Key") {
-            Field(s.aiApiKey, "sk-… / ollama") { v -> state.saveSettings { it.copy(aiApiKey = v) } }
+        Section("伴读提示词", "防剧透约束始终生效") {
+            OutlinedTextField(value = s.aiPersona, onValueChange = { v -> state.saveSettings { it.copy(aiPersona = v) } },
+                modifier = Modifier.fillMaxWidth().height(100.dp), shape = RoundedCornerShape(9.dp))
+            Labeled("引用严格校验") { SoftSwitch(s.citationStrict) { enabled -> state.saveSettings { it.copy(citationStrict = enabled) } } }
         }
-        Labeled("对话模型") { Field(s.aiModel, "gpt-4o-mini / qwen2.5") { v -> state.saveSettings { it.copy(aiModel = v) } } }
-        Labeled("向量模型") { Field(s.aiEmbedModel, "text-embedding-3-small") { v -> state.saveSettings { it.copy(aiEmbedModel = v) } } }
-        Labeled("伴读角色", "决定回答的语气与边界") {
-            OutlinedTextField(
-                value = s.aiPersona,
-                onValueChange = { v -> state.saveSettings { it.copy(aiPersona = v) } },
-                modifier = Modifier.fillMaxWidth().height(88.dp),
-                shape = RoundedCornerShape(9.dp)
-            )
+        Section("技能模板", "自定义提示词，一键切换") {
+            state.skills.forEach { skill ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = s.activeSkill == skill.id, onClick = { state.saveSettings { it.copy(activeSkill = skill.id) } })
+                    Column(Modifier.weight(1f)) {
+                        Text(skill.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(skill.prompt.take(60), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                    }
+                    if (!skill.builtin) IconButton(onClick = { state.removeSkill(skill.id) }) { Text("×") }
+                }
+            }
+            var name by remember { mutableStateOf("") }
+            var prompt by remember { mutableStateOf("") }
+            OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(),
+                singleLine = true, placeholder = { Text("技能名称") }, shape = RoundedCornerShape(9.dp))
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(value = prompt, onValueChange = { prompt = it }, modifier = Modifier.fillMaxWidth().height(70.dp),
+                placeholder = { Text("提示词内容") }, shape = RoundedCornerShape(9.dp))
+            Spacer(Modifier.height(6.dp))
+            Button(onClick = { state.addSkill(name, prompt); name = ""; prompt = "" }, shape = RoundedCornerShape(9.dp)) { Text("添加技能") }
         }
     }
 }
@@ -226,36 +312,70 @@ private fun AiSettings(state: AppState) {
 @Composable
 private fun SyncSettings(state: AppState, lanHost: String, setHost: (String) -> Unit) {
     val s = state.settings
-    Section("同步", "局域网直连用于接力，WebDAV 用于跨网络") {
-        Labeled("WebDAV 地址") { Field(s.webdavUrl, "https://dav.example.com/readabook") { v -> state.saveSettings { it.copy(webdavUrl = v) } } }
-        Labeled("账号") { Field(s.webdavUser, "user") { v -> state.saveSettings { it.copy(webdavUser = v) } } }
-        Labeled("密码") { Field(s.webdavPass, "password") { v -> state.saveSettings { it.copy(webdavPass = v) } } }
-        Labeled("备份加密口令", "留空则明文上传；填了只存密文") {
-            Field(s.syncEncryptPass, "至少 8 位") { v -> state.saveSettings { it.copy(syncEncryptPass = v) } }
-        }
-        Labeled("手动同步") {
-            Row {
-                OutlinedButton(onClick = { state.syncPull() }, shape = RoundedCornerShape(9.dp)) { Text("拉取") }
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = { state.syncPush() }, shape = RoundedCornerShape(9.dp)) { Text("上传") }
+    var code by remember { mutableStateOf("") }
+    var subUrl by remember { mutableStateOf("") }
+    var subName by remember { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Section("WebDAV", "跨网络接力；备份内容可选择加密") {
+            Labeled("地址") { Field(s.webdavUrl, "https://dav.example.com") { v -> state.saveSettings { it.copy(webdavUrl = v) } } }
+            Labeled("账号") { Field(s.webdavUser, "user") { v -> state.saveSettings { it.copy(webdavUser = v) } } }
+            Labeled("密码") { SecretField(s.webdavPass, "password") { v -> state.saveSettings { it.copy(webdavPass = v) } } }
+            Labeled("备份加密口令", "至少 8 位；留空则明文上传") {
+                SecretField(s.syncEncryptPass, "至少 8 位") { v -> state.saveSettings { it.copy(syncEncryptPass = v) } }
+            }
+            Labeled("自动同步", "每 ${s.autoSyncMinutes} 分钟") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SoftSwitch(s.autoSync) { enabled -> state.saveSettings { it.copy(autoSync = enabled) } }
+                    Spacer(Modifier.width(12.dp))
+                    Text("${s.autoSyncMinutes} 分钟", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Labeled("手动") {
+                Row {
+                    OutlinedButton(onClick = { state.syncPull() }, shape = RoundedCornerShape(9.dp)) { Text("拉取") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = { state.syncPush() }, shape = RoundedCornerShape(9.dp)) { Text("上传") }
+                }
             }
         }
-        Labeled("局域网对端", "填对方 IP 与其配对码") {
-            var code by remember { mutableStateOf("") }
-            Row {
-                OutlinedTextField(value = lanHost, onValueChange = setHost, singleLine = true,
-                    modifier = Modifier.weight(1f), shape = RoundedCornerShape(9.dp),
-                    placeholder = { Text("192.168.1.10") })
-                Spacer(Modifier.width(8.dp))
-                OutlinedTextField(value = code, onValueChange = { code = it }, singleLine = true,
-                    modifier = Modifier.width(110.dp), shape = RoundedCornerShape(9.dp),
-                    placeholder = { Text("配对码") })
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(onClick = { state.lanPullDelta(lanHost, code) }, shape = RoundedCornerShape(9.dp)) { Text("增量") }
+        Section("局域网接力", "同一 Wi-Fi 下输入对方地址与配对码") {
+            Labeled("对端") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = lanHost, onValueChange = setHost, singleLine = true,
+                        modifier = Modifier.weight(1f), shape = RoundedCornerShape(9.dp), placeholder = { Text("192.168.1.10") })
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedTextField(value = code, onValueChange = { code = it }, singleLine = true,
+                        modifier = Modifier.width(100.dp), shape = RoundedCornerShape(9.dp), placeholder = { Text("配对码") })
+                }
+            }
+            Labeled("操作") {
+                Row {
+                    OutlinedButton(onClick = { state.lanPullDelta(lanHost, code) }, shape = RoundedCornerShape(9.dp)) { Text("增量") }
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedButton(onClick = { state.lanPull(lanHost, code) }, shape = RoundedCornerShape(9.dp)) { Text("全量") }
+                    Spacer(Modifier.width(6.dp))
+                    Button(onClick = { state.lanPush(lanHost, code) }, shape = RoundedCornerShape(9.dp)) { Text("推送") }
+                }
+            }
+            PairingSettings(state)
+        }
+        Section("书源订阅", "订阅地址返回 Legado 兼容 JSON") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value = subUrl, onValueChange = { subUrl = it }, modifier = Modifier.weight(1f),
+                    singleLine = true, placeholder = { Text("https://…/sources.json") }, shape = RoundedCornerShape(9.dp))
                 Spacer(Modifier.width(6.dp))
-                OutlinedButton(onClick = { state.lanPull(lanHost, code) }, shape = RoundedCornerShape(9.dp)) { Text("全量") }
+                OutlinedTextField(value = subName, onValueChange = { subName = it }, modifier = Modifier.width(110.dp),
+                    singleLine = true, placeholder = { Text("名称") }, shape = RoundedCornerShape(9.dp))
                 Spacer(Modifier.width(6.dp))
-                Button(onClick = { state.lanPush(lanHost, code) }, shape = RoundedCornerShape(9.dp)) { Text("推") }
+                Button(onClick = { state.addSubscription(subUrl, subName); subUrl = ""; subName = "" }, shape = RoundedCornerShape(9.dp)) { Text("添加") }
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = { state.refreshSubscriptions() }, shape = RoundedCornerShape(9.dp)) { Text("刷新全部订阅") }
+            state.subscriptions.forEach { sub ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${sub.name} · ${sub.count} 个源", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { state.removeSubscription(sub.url) }) { Text("移除") }
+                }
             }
         }
     }
@@ -264,134 +384,64 @@ private fun SyncSettings(state: AppState, lanHost: String, setHost: (String) -> 
 @Composable
 private fun PairingSettings(state: AppState) {
     val info = remember(state.pairCodeState) { state.pairInfo() }
-    Section(I18n.t("settings.pairing"), I18n.t("settings.pairing.cap")) {
-        if (state.pairCodeState.isBlank()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("配对服务未运行。点击启动，会在本机 8765 端口开一个只走局域网的服务。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(12.dp))
-                OutlinedButton(onClick = { state.startPairing() }, shape = RoundedCornerShape(9.dp)) {
-                    Text("启动配对服务")
-                }
-            }
-            return@Section
-        }
+    if (state.pairCodeState.isBlank()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            QrImage(info.payload, 190)
-            Spacer(Modifier.width(20.dp))
-            Column {
-                Text("配对码 ${info.code}", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    info.hosts.firstOrNull()?.let { "地址 $it:${info.port}" } ?: "没有找到可用的局域网地址，检查网络连接",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                )
-                Spacer(Modifier.height(8.dp))
-                Text("Android 端：在同一 Wi-Fi 下输入上面的地址与配对码，先「全量」再「增量」。配对码每次启动都会变。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
-                if (info.hosts.size > 1) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("其他地址：${info.hosts.drop(1).joinToString("，")}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
-                }
-            }
+            Text("配对服务未运行。启动后仅在本机 8765 端口开放局域网访问。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = { state.startPairing() }, shape = RoundedCornerShape(9.dp)) { Text("启动") }
         }
-    }
-}
-
-@Composable
-private fun QrImage(payload: String, size: Int) {
-    val matrix = remember(payload, size) { Pairing.qrMatrix(payload, size) }
-    if (matrix == null) {
-        Text("内容过长，无法生成二维码，请手动输入", style = MaterialTheme.typography.labelSmall)
         return
     }
-    val side = kotlin.math.sqrt(matrix.size.toFloat()).toInt()
-    Canvas(Modifier.size(size.dp)) {
-        drawQr(matrix, side)
-    }
-}
-
-/** 逐个模块画黑方块；不做抗锯齿缩放，扫码识别率更稳。 */
-private fun DrawScope.drawQr(matrix: BooleanArray, side: Int) {
-    val cell = this.size.width / side
-    for (y in 0 until side) for (x in 0 until side) {
-        if (!matrix[y * side + x]) continue
-        drawRect(
-            color = Color(0xFF161616),
-            topLeft = androidx.compose.ui.geometry.Offset(x * cell, y * cell),
-            size = androidx.compose.ui.geometry.Size(cell + 0.6f, cell + 0.6f)
-        )
-    }
-}
-
-@Composable
-private fun UpdateSettings(state: AppState) {
-    val s = state.settings
-    Section(I18n.t("settings.update"), I18n.t("settings.update.cap")) {
-        Labeled("发布信息地址", "指向 release.json") {
-            Field(s.updateFeed, "https://example.com/readabook/release.json") { v ->
-                state.saveSettings { it.copy(updateFeed = v) }
-            }
-        }
-        Labeled("版本", "当前 ${com.readabook.APP_VERSION}") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { state.checkUpdate() }, enabled = !state.updateBusy,
-                    shape = RoundedCornerShape(9.dp)) {
-                    Text(if (state.updateBusy) "检查中…" else "检查更新")
-                }
-                state.updateInfo?.let { info ->
-                    Spacer(Modifier.width(12.dp))
-                    Text("新版本 ${info.version}", style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = {
-                        runCatching { Desktop.getDesktop().browse(java.net.URI(info.url)) }
-                    }) { Text("打开发布页") }
-                }
-            }
-        }
-        if (state.updateInfo?.notes?.isNotBlank() == true) {
-            Spacer(Modifier.height(4.dp))
-            Text(state.updateInfo!!.notes, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        QrImage(info.payload, 150)
+        Spacer(Modifier.width(18.dp))
+        Column {
+            Text("配对码 ${info.code}", style = MaterialTheme.typography.titleMedium)
+            Text(info.hosts.firstOrNull()?.let { "$it:${info.port}" } ?: "没有可用局域网地址",
+                style = MaterialTheme.typography.bodySmall)
+            Text("同一 Wi-Fi 下用 Android 端扫描或手动输入。", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
         }
     }
 }
 
 @Composable
 private fun DataSettings(state: AppState) {
-    Section("数据", "所有内容只存在本机，不上传任何服务器") {
-        Labeled("本地目录") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(state.store.dir.absolutePath, style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
-                Spacer(Modifier.width(12.dp))
-                OutlinedButton(onClick = {
-                    runCatching { Desktop.getDesktop().open(File(state.store.dir.absolutePath)) }
-                }, shape = RoundedCornerShape(9.dp)) { Text("打开") }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Section("备份与离线包", "所有内容默认只存本机") {
+            Labeled("全量备份") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { pickSaveFile("read-abook-backup", "zip")?.let { state.createBackup(it) } },
+                        shape = RoundedCornerShape(9.dp)) { Text("备份到 zip") }
+                    Spacer(Modifier.width(8.dp))
+                    SoftSwitch(state.settings.backupIncludeLocalBooks) { v -> state.saveSettings { it.copy(backupIncludeLocalBooks = v) } }
+                    Text("含本地书资源", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Labeled("离线包") {
+                OutlinedButton(onClick = { pickBookFile()?.let { state.importOffline(it) } },
+                    shape = RoundedCornerShape(9.dp)) { Text("从 zip 恢复整书") }
+            }
+            Labeled("本地目录") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(state.store.dir.absolutePath, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                    Spacer(Modifier.width(12.dp))
+                    OutlinedButton(onClick = { runCatching { Desktop.getDesktop().open(File(state.store.dir.absolutePath)) } },
+                        shape = RoundedCornerShape(9.dp)) { Text("打开") }
+                }
             }
         }
-        Labeled("书源自动巡检", "启动时与每 ${state.settings.checkIntervalHours} 小时检测一次") {
-            SoftSwitch(state.settings.autoCheckSource) { v -> state.saveSettings { it.copy(autoCheckSource = v) } }
-        }
-        Labeled("正文缓存", "章节缓存可随时重建") {
-            OutlinedButton(onClick = { state.clearCache() }, shape = RoundedCornerShape(9.dp)) { Text("清空缓存") }
-        }
-        Labeled("诊断") {
-            Row {
-                OutlinedButton(onClick = { state.runSelfCheck() }, shape = RoundedCornerShape(9.dp)) { Text("自检") }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(onClick = { state.exportDiagnostics() }, shape = RoundedCornerShape(9.dp)) { Text("导出诊断包") }
+        Section("维护", "缓存可随时重建") {
+            Labeled("正文缓存") { OutlinedButton(onClick = { state.clearCache() }, shape = RoundedCornerShape(9.dp)) { Text("清空") } }
+            Labeled("诊断") {
+                Row {
+                    OutlinedButton(onClick = { state.runSelfCheck() }, shape = RoundedCornerShape(9.dp)) { Text("自检") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = { state.exportDiagnostics() }, shape = RoundedCornerShape(9.dp)) { Text("导出诊断包") }
+                }
             }
-        }
-        if (state.checks.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
             state.checks.forEach { c ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                     Text(if (c.ok) "●" else "○", color = if (c.ok) Palette.Ink else Palette.Terracotta,
@@ -403,6 +453,47 @@ private fun DataSettings(state: AppState) {
                 }
             }
         }
+        Section("更新", "下载后强制 SHA-256 校验") {
+            Labeled("发布信息") { Field(state.settings.updateFeed, "https://…/release.json") { v -> state.saveSettings { it.copy(updateFeed = v) } } }
+            Labeled("检查") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { state.checkUpdate() }, enabled = !state.updateBusy,
+                        shape = RoundedCornerShape(9.dp)) { Text(if (state.updateBusy) "检查中…" else "检查更新") }
+                    state.updateInfo?.let { info ->
+                        Spacer(Modifier.width(10.dp))
+                        Text("新版本 ${info.version}", style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { state.downloadUpdate() }, shape = RoundedCornerShape(9.dp)) { Text("下载并校验") }
+                        state.updateFile?.let {
+                            Spacer(Modifier.width(8.dp))
+                            Button(onClick = { state.installUpdate() }, shape = RoundedCornerShape(9.dp)) { Text("安装") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrImage(payload: String, size: Int) {
+    val matrix = remember(payload, size) { Pairing.qrMatrix(payload, size) }
+    if (matrix == null) {
+        Text("内容过长，请手动输入地址与配对码", style = MaterialTheme.typography.labelSmall)
+        return
+    }
+    val side = kotlin.math.sqrt(matrix.size.toFloat()).toInt()
+    Canvas(Modifier.size(size.dp)) { drawQr(matrix, side) }
+}
+
+private fun DrawScope.drawQr(matrix: BooleanArray, side: Int) {
+    val cell = size.width / side
+    for (y in 0 until side) for (x in 0 until side) {
+        if (!matrix[y * side + x]) continue
+        drawRect(color = Color(0xFF161616),
+            topLeft = androidx.compose.ui.geometry.Offset(x * cell, y * cell),
+            size = androidx.compose.ui.geometry.Size(cell + 0.6f, cell + 0.6f))
     }
 }
 
@@ -417,54 +508,48 @@ private fun pickFont(): File? {
 
 @Composable
 private fun SoftSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
-    Switch(
-        checked = checked,
-        onCheckedChange = onChange,
+    Switch(checked = checked, onCheckedChange = onChange,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.White,
-            checkedTrackColor = Palette.Ink,
-            uncheckedThumbColor = Color.White,
-            uncheckedTrackColor = MaterialTheme.colorScheme.outline,
-            uncheckedBorderColor = MaterialTheme.colorScheme.outline
-        )
-    )
+            checkedThumbColor = Color.White, checkedTrackColor = Palette.Ink,
+            uncheckedThumbColor = Color.White, uncheckedTrackColor = MaterialTheme.colorScheme.outline,
+            uncheckedBorderColor = MaterialTheme.colorScheme.outline))
 }
 
 @Composable
 private fun SettingSlider(value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
-    Slider(
-        value = value,
-        onValueChange = onChange,
-        valueRange = range,
-        modifier = Modifier.width(300.dp),
-        colors = SliderDefaults.colors(
-            thumbColor = Palette.Ink,
-            activeTrackColor = Palette.Ink,
-            inactiveTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-        )
-    )
+    Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.width(280.dp),
+        colors = SliderDefaults.colors(thumbColor = Palette.Ink, activeTrackColor = Palette.Ink,
+            inactiveTrackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)))
 }
 
 @Composable
 private fun Field(value: String, placeholder: String, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value, onValueChange = onChange, singleLine = true,
+    OutlinedTextField(value = value, onValueChange = onChange, singleLine = true,
         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(9.dp),
-        placeholder = { Text(placeholder, style = MaterialTheme.typography.labelSmall) }
+        placeholder = { Text(placeholder, style = MaterialTheme.typography.labelSmall) })
+}
+
+@Composable
+private fun SecretField(value: String, placeholder: String, onChange: (String) -> Unit) {
+    var draft by remember(value) { mutableStateOf(value) }
+    var reveal by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = draft, onValueChange = { draft = it; onChange(it) }, singleLine = true,
+        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(9.dp),
+        visualTransformation = if (reveal) androidx.compose.ui.text.input.VisualTransformation.None
+        else PasswordVisualTransformation(),
+        placeholder = { Text(placeholder, style = MaterialTheme.typography.labelSmall) },
+        trailingIcon = { TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "隐藏" else "显示") } }
     )
 }
 
 @Composable
 private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        label,
-        modifier = Modifier.clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Palette.Ink.copy(alpha = 0.12f) else Color.Transparent)
-            .border(1.dp, if (selected) Palette.Ink.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+    Text(label, modifier = Modifier.clip(RoundedCornerShape(8.dp))
+        .background(if (selected) Palette.Ink.copy(alpha = 0.12f) else Color.Transparent)
+        .border(1.dp, if (selected) Palette.Ink.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+            RoundedCornerShape(8.dp))
+        .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
         style = MaterialTheme.typography.labelLarge,
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-    )
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
 }

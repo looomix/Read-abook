@@ -1,4 +1,4 @@
-# 生成 Windows 便携包（ReadABook.exe + 内置运行时，免安装）
+# 生成 Windows 便携包（Readabook.exe + 内置运行时，免安装）
 # 用法：pwsh scripts/build-windows.ps1 -JdkHome C:\tools\jdk-21 -JreHome C:\tools\jre-21
 # 说明：jpackage 属于 JDK；运行镜像用 JRE 复用，避免再跑 jlink 裁剪。
 param(
@@ -15,16 +15,16 @@ try {
   $out = "$root\build\windows-app"
   Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 
-  & "$JdkHome\bin\jpackage.exe" --type app-image --name ReadABook --app-version 0.2.0 `
-    --input $lib --main-jar read-a-book-0.2.0.jar --main-class com.readabook.MainKt `
-    --runtime-image $JreHome --dest $out
+  & "$JdkHome\bin\jpackage.exe" --type app-image --name Readabook --app-version 1.0.0 `
+    --input $lib --main-jar read-abook-1.0.0.jar --main-class com.readabook.MainKt `
+    --icon "$root\assets\app.ico" --runtime-image $JreHome --dest $out
 
   # 中文读取不依赖控制台编码，但统一写入参数避免默认字符集差异
-  $cfg = "$out\ReadABook\app\ReadABook.cfg"
+  $cfg = "$out\Readabook\app\Readabook.cfg"
   (Get-Content $cfg) -replace '^\[JavaOptions\]$', "[JavaOptions]`njava-options=-Dfile.encoding=UTF-8" |
     Set-Content $cfg -Encoding ascii
 
-  Copy-Item "$root\README.md", "$root\LICENSE", "$root\NOTICE", "$root\TRADEMARK.md" "$out\ReadABook" -Force
-  "done: $out\ReadABook\ReadABook.exe"
+  Copy-Item "$root\README.md", "$root\LICENSE", "$root\NOTICE", "$root\TRADEMARK.md" "$out\Readabook" -Force
+  "done: $out\Readabook\Readabook.exe"
 }
 finally { Pop-Location }

@@ -11,5 +11,4 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "read-a-book-android"
-include(":app")
+rootProject.name = "read-abook-android"

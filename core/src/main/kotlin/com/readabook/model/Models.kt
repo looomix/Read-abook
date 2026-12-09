@@ -121,6 +121,10 @@ data class Book(
     val lastChapter: String = "",
     val wordCount: String = "",
     val status: String = "",
+    /** 导入格式：TXT / MD / EPUB / PDF / MOBI / AZW3 / FB2 / CHM */
+    val format: String = "TXT",
+    /** 是否含富文本（插图 / 内联样式） */
+    val rich: Boolean = false,
     val addedAt: Long = 0L,
     val lastReadAt: Long = 0L
 )
@@ -132,7 +136,9 @@ data class Chapter(
     val title: String,
     val url: String = "",
     val volume: Boolean = false,
-    val wordCount: Int = 0
+    val wordCount: Int = 0,
+    /** 富文本章节的本地 HTML 文件（EPUB 插图等） */
+    val htmlPath: String = ""
 )
 
 @Serializable
@@ -157,6 +163,8 @@ data class Note(
     val text: String = "",
     val content: String = "",
     val color: String = "#C8A24A",
+    /** note=普通笔记，highlight=划线高亮 */
+    val kind: String = "note",
     val createdAt: Long = 0L
 )
 
@@ -181,8 +189,8 @@ data class Settings(
     val pageMode: String = "cover",
     val textAlignJustify: Boolean = true,
     val indent: Boolean = true,
-    val ttsEngine: String = "edge",
-    val ttsVoice: String = "zh-CN-XiaoxiaoNeural",
+    val ttsEngine: String = "system",
+    val ttsVoice: String = "",
     val ttsRate: Float = 1.0f,
     val ttsRoleSwitch: Boolean = true,
     val aiBaseUrl: String = "",
@@ -203,8 +211,71 @@ data class Settings(
     val syncEncryptPass: String = "",
     val personaPreset: String = "伴读",
     val language: String = "zh",
-    val updateFeed: String = ""
+    val updateFeed: String = "",
+
+    // ---- 阅读体验（路线图二期/三期） ----
+    val zenMode: Boolean = false,
+    val typewriterMode: Boolean = false,
+    val readingRuler: Boolean = false,
+    val stickyTitle: Boolean = true,
+    val volumeFold: Boolean = true,
+    val privacyMode: Boolean = false,
+    val keyBindings: String = "",
+
+    // ---- 文本工具 ----
+    val convertTraditional: Boolean = false,
+    val replaceRules: String = "",
+    val cleanupRules: String = "",
+
+    // ---- AI 增强 ----
+    val localEmbedding: Boolean = true,
+    val aiSkills: String = "",
+    val activeSkill: String = "",
+    val citationStrict: Boolean = true,
+
+    // ---- 听书增强 ----
+    val sleepMinutes: Int = 0,
+    val ttsFilters: String = "",
+    val roleVoices: String = "",
+
+    // ---- 同步增强 ----
+    val autoSync: Boolean = false,
+    val autoSyncMinutes: Int = 15,
+    val backupIncludeLocalBooks: Boolean = true,
+
+    // ---- 更新闭环 ----
+    val autoDownloadUpdate: Boolean = false
 )
+
+/** AI 技能：一段可复用的提示词模板。 */
+@Serializable
+data class AiSkill(
+    val id: String,
+    val name: String,
+    val prompt: String,
+    val builtin: Boolean = false
+)
+
+/** 同步冲突记录：用户可选择保留本地或远端。 */
+@Serializable
+data class SyncConflict(
+    val id: String,
+    val entity: String,
+    val label: String,
+    val local: String,
+    val remote: String,
+    val at: Long = 0L
+)
+
+/** 知识图谱节点/边：由已读章节中的人物共现推导。 */
+@Serializable
+data class GraphNode(val id: String, val label: String, val weight: Int = 1)
+
+@Serializable
+data class GraphEdge(val from: String, val to: String, val weight: Int = 1)
+
+@Serializable
+data class KnowledgeGraph(val nodes: List<GraphNode>, val edges: List<GraphEdge>)
 
 /** 人物卡：由 LLM 从已读章节里抽取，只存本机。 */@Serializable
 data class CharacterCard(

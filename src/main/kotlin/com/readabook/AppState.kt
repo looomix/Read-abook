@@ -7,9 +7,19 @@ import androidx.compose.runtime.setValue
 import com.readabook.ai.Ai
 import com.readabook.i18n.I18n
 import com.readabook.sync.Sync
+import com.readabook.sync.AutoSync
+import com.readabook.sync.Backup
+import com.readabook.sync.Offline
 import com.readabook.update.ReleaseInfo
 import com.readabook.update.Updater
 import com.readabook.sync.Pairing
+import com.readabook.format.Importer
+import com.readabook.notes.Notebook
+import com.readabook.security.Secrets
+import com.readabook.studio.Studio
+import com.readabook.studio.VerifiedRef
+import com.readabook.tts.Audio
+import com.readabook.tts.SleepTimer
 import com.readabook.ui.PageBreaker
 import com.readabook.core.AppLog
 import com.readabook.core.Diagnostics
@@ -25,9 +35,9 @@ import kotlinx.coroutines.channels.Channel
 import java.io.File
 import java.util.UUID
 
-enum class Screen { SHELF, SEARCH, SOURCES, SETTINGS, READER }
+enum class Screen { SHELF, SEARCH, SOURCES, NOTES, GRAPH, TOOLS, SETTINGS, READER }
 
-const val APP_VERSION = "0.2.0"
+const val APP_VERSION = "1.0.0"
 
 /** 待确认的导入：先算差异，再让用户决定，避免一份烂源把好源覆盖掉。 */
 data class ImportPreview(
@@ -47,7 +57,7 @@ class AppState(val store: Store) {
 
     var screen by mutableStateOf(Screen.SHELF)
     var dark by mutableStateOf(false)
-    var settings by mutableStateOf(store.loadSettings())
+    var settings by mutableStateOf(Secrets.reveal(store.dir, store.loadSettings()))
     var sources by mutableStateOf(store.allSources())
     var books by mutableStateOf(store.allBooks())
     var message by mutableStateOf<String?>(null)
@@ -100,6 +110,26 @@ class AppState(val store: Store) {
     var stats by mutableStateOf(store.readingStats(7))
     var crashNotice by mutableStateOf(AppLog.lastCrash())
 
+    // 标注与知识管理
+    var notes by mutableStateOf<List<Note>>(emptyList())
+    var highlights by mutableStateOf<List<Note>>(emptyList())
+    var graph by mutableStateOf(KnowledgeGraph(emptyList(), emptyList()))
+    var refs by mutableStateOf<List<VerifiedRef>>(emptyList())
+    var selection by mutableStateOf<IntRange?>(null)
+    var selectedText by mutableStateOf("")
+    var dictEntry by mutableStateOf<Notebook.DictEntry?>(null)
+
+    // 生态与工程
+    var subscriptions by mutableStateOf<List<Store.Subscription>>(emptyList())
+    var skills by mutableStateOf<List<AiSkill>>(emptyList())
+    var conflicts by mutableStateOf<List<SyncConflict>>(emptyList())
+    var updateFile by mutableStateOf<File?>(null)
+    var lastImportMessage by mutableStateOf("")
+    var sleepRemain by mutableStateOf(0)
+
+    private val sleepTimer = SleepTimer(scope) { stopTts() }
+    private var autoSync: AutoSync? = null
+
     private var sessionStart = 0L
     private var sessionChars = 0
     private val aiCache = HashMap<String, Ai.Answer>()
@@ -117,6 +147,16 @@ class AppState(val store: Store) {
     init {
         I18n.set(I18n.of(settings.language))
         AppLog.info("启动：${store.dir.absolutePath}")
+        if (store.skills().isEmpty()) Studio.builtinSkills().forEach { store.saveSkill(it) }
+        refreshLibraryData()
+        autoSync = AutoSync(store, { settings }, { deviceId }) { msg -> toast(msg) }
+            .also { it.start(scope) }
+    }
+
+    private fun refreshLibraryData() {
+        skills = store.skills()
+        subscriptions = store.subscriptions()
+        conflicts = store.conflicts()
     }
 
     fun toast(msg: String) {
@@ -129,7 +169,7 @@ class AppState(val store: Store) {
 
     fun saveSettings(block: (Settings) -> Settings) {
         settings = block(settings)
-        store.saveSettings(settings)
+        store.saveSettings(Secrets.protect(store.dir, settings))
         I18n.set(I18n.of(settings.language))
     }
 
@@ -590,11 +630,13 @@ class AppState(val store: Store) {
 
     fun askAi(question: String) {
         val cfg = aiCfg()
-        if (!cfg.ready) { toast("先在设置里填 AI 接口与 Key"); return }
+        if (!cfg.ready) toast("未配置生成模型，将只展示本地检索到的原文片段")
         val book = currentBook ?: return
         val q = question.trim()
         if (q.isEmpty()) { toast("先写一个问题"); return }
-        val key = "${book.id}|$chapterIndex|${settings.aiPersona}|$q"
+        val skillPrompt = skills.firstOrNull { it.id == settings.activeSkill }?.prompt.orEmpty()
+        val effectivePersona = Studio.applySkill(settings.aiPersona, skillPrompt)
+        val key = "${book.id}|$chapterIndex|$effectivePersona|$q"
         aiCache[key]?.let {
             aiAnswer = it.text
             aiRefs = it.refs.map { r -> r.chapterIndex to r.snippet }
@@ -604,10 +646,12 @@ class AppState(val store: Store) {
         aiAnswer = ""
         aiRefs = emptyList()
         scope.launch {
-            val ans = Ai.ask(store, book.id, chapterIndex, cfg, settings.aiPersona, q)
+            val ans = Ai.ask(store, book.id, chapterIndex, cfg, effectivePersona, q)
+            val texts = ans.refs.associate { r -> r.chapterIndex to store.cache(book.id, r.chapterIndex).orEmpty() }
             withContext(Dispatchers.Main) {
-                aiAnswer = ans.text.ifBlank { "没有拿到回答，检查接口或索引是否已建立。" }
+                aiAnswer = ans.text.ifBlank { "没有拿到回答，检查索引是否已建立。" }
                 aiRefs = ans.refs.map { it.chapterIndex to it.snippet }
+                refs = Studio.verifyRefs(ans.refs, texts) + Studio.extractQuotes(ans.text, texts)
                 aiBusy = false
                 if (ans.text.isNotBlank()) aiCache[key] = ans
             }
@@ -616,7 +660,6 @@ class AppState(val store: Store) {
 
     fun buildIndex() {
         val cfg = aiCfg()
-        if (!cfg.ready) { toast("先在设置里填 AI 接口与 Key"); return }
         val book = currentBook ?: return
         aiBusy = true
         scope.launch {
@@ -625,7 +668,7 @@ class AppState(val store: Store) {
             withContext(Dispatchers.Main) {
                 aiBusy = false
                 aiCache.clear()
-                toast(if (built) "索引已建立（仅已读范围）" else "索引失败，检查向量模型")
+                toast(if (built) "索引已建立（本地嵌入，不剧透后文）" else "索引失败，检查文本")
             }
         }
     }
@@ -785,5 +828,230 @@ class AppState(val store: Store) {
     fun clearCrashNotice() {
         AppLog.clearCrash()
         crashNotice = null
+    }
+
+    // ---------------- 多格式导入（路线图 #01 #02） ----------------
+
+    fun importBook(file: File) {
+        scope.launch {
+            val result = runCatching { Importer.import(store, file) }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { imported ->
+                    reload()
+                    lastImportMessage = imported.messages.joinToString("；").ifBlank {
+                        "已导入《${imported.book.title}》：${imported.chapters.size} 章（${imported.book.format}）"
+                    }
+                    toast(lastImportMessage)
+                }.onFailure { toast("导入失败：${it.message ?: "未知错误"}") }
+            }
+        }
+    }
+
+    // ---------------- 标注 / 笔记 / 知识（#13 #14 #15 #16 #17） ----------------
+
+    fun refreshAnnotations() {
+        val book = currentBook ?: return
+        notes = store.notes(book.id)
+        highlights = store.highlights(book.id)
+        graph = Studio.buildGraph(characters, chapters.associate { it.index to store.cache(book.id, it.index).orEmpty() })
+    }
+
+    fun addHighlight(selected: String, color: String) {
+        val book = currentBook ?: return
+        if (selected.isBlank()) { toast("先拖选一段文字"); return }
+        val n = Notebook.highlight(book.id, chapterIndex, chapterTitleValue(), selected, chapterText, color)
+        store.saveNote(n)
+        selection = null
+        selectedText = ""
+        refreshAnnotations()
+        toast("已划线（${color}）")
+    }
+
+    fun removeHighlight(id: String) {
+        store.deleteNote(id)
+        refreshAnnotations()
+    }
+
+    fun exportNotes(markdown: Boolean, target: File) {
+        val book = currentBook ?: return
+        val ok = if (markdown) Notebook.exportMarkdown(store, book, target) else Notebook.exportJson(store, book, target)
+        toast(if (ok) "已导出到 ${target.name}" else "导出失败")
+    }
+
+    fun exportAllNotes(dir: File) {
+        val n = Notebook.exportAll(store, dir)
+        toast("已导出 $n 本书的笔记")
+    }
+
+    fun lookupSelection() {
+        val word = selectedText.trim()
+        if (word.isBlank()) { toast("先选中一个词"); return }
+        scope.launch {
+            val entry = Notebook.lookup(word)
+            withContext(Dispatchers.Main) {
+                dictEntry = entry
+                if (entry == null) toast("没有查到「$word」")
+            }
+        }
+    }
+
+    fun jumpToHit(chapter: Int, offset: Int) {
+        if (chapter !in chapters.indices) return
+        jumpTo(chapter)
+        scope.launch {
+            val display = PageBreaker.prepare(chapterText, settings.indent)
+            val at = offset.coerceIn(0, display.length)
+            // 用页内字符数定位到大致页，再让滚动/翻页落点尽量接近命中位置
+            val ratio = if (display.isEmpty()) 0f else at.toFloat() / display.length
+            withContext(Dispatchers.Main) {
+                pageIndex = (ratio * pageCount).toInt().coerceIn(0, pageCount - 1)
+            }
+        }
+    }
+
+    fun chapterTitleValue(): String = chapters.getOrNull(chapterIndex)?.title ?: "第 ${chapterIndex + 1} 章"
+
+    fun applyTextTools(text: String): String {
+        val cleaned = Studio.cleanText(text, settings.replaceRules)
+        val converted = if (settings.convertTraditional) Studio.toTraditional(cleaned) else cleaned
+        return Studio.repairMojibake(converted)
+    }
+
+    // ---------------- 书源订阅 / AI 技能 / 冲突（#03 #04 #12 #27） ----------------
+
+    fun addSubscription(url: String, name: String) {
+        if (url.isBlank()) { toast("填入订阅地址"); return }
+        store.saveSubscription(Store.Subscription(url.trim(), name.ifBlank { url }, true, 0L, 0))
+        refreshLibraryData()
+        toast("已添加订阅")
+    }
+
+    fun removeSubscription(url: String) {
+        store.deleteSubscription(url)
+        refreshLibraryData()
+    }
+
+    fun refreshSubscriptions() {
+        scope.launch {
+            var total = 0
+            subscriptions.filter { it.enabled }.forEach { sub ->
+                val body = runCatching { com.readabook.net.Net.get(sub.url).body }.getOrNull().orEmpty()
+                val parsed = SourceService.parseSources(body)
+                if (parsed.isNotEmpty()) {
+                    parsed.forEach { s -> store.saveSource(s.copy(localId = s.localId.ifBlank { java.util.UUID.randomUUID().toString() })) }
+                    total += parsed.size
+                }
+                store.saveSubscription(sub.copy(lastFetch = System.currentTimeMillis(), count = parsed.size))
+            }
+            withContext(Dispatchers.Main) {
+                refreshLibraryData(); reload()
+                toast("订阅刷新完成：新增/更新 $total 个源")
+            }
+        }
+    }
+
+    fun addSkill(name: String, prompt: String) {
+        if (name.isBlank() || prompt.isBlank()) { toast("请填写名称与提示词"); return }
+        store.saveSkill(AiSkill(java.util.UUID.randomUUID().toString(), name.trim(), prompt.trim()))
+        refreshLibraryData()
+        toast("技能已保存")
+    }
+
+    fun removeSkill(id: String) {
+        store.deleteSkill(id)
+        if (settings.activeSkill == id) saveSettings { it.copy(activeSkill = "") }
+        refreshLibraryData()
+    }
+
+    fun repairSource(source: BookSource, sampleHtml: String) {
+        scope.launch {
+            val fixed = runCatching { Studio.repairSource(aiCfg(), source, sampleHtml) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (fixed != null) {
+                    store.saveSource(fixed.copy(localId = source.localId, health = "unknown", note = "AI 修复待检测"))
+                    reload(); toast("已修复《${source.name}》规则，请试跑确认")
+                } else toast("修复失败：检查 AI 配置或样例 HTML")
+            }
+        }
+    }
+
+    fun resolveConflict(id: String, keepRemote: Boolean) {
+        val c = conflicts.firstOrNull { it.id == id } ?: return
+        if (keepRemote) {
+            scope.launch {
+                val raw = Sync.webdavGet(settings)
+                if (raw != null) Sync.mergeDetailed(store, raw)
+                withContext(Dispatchers.Main) { reload() }
+            }
+        }
+        store.deleteConflict(id)
+        refreshLibraryData()
+        toast(if (keepRemote) "已采用远端" else "已保留本地")
+    }
+
+    // ---------------- 备份 / 离线包 / 更新（#06 #28 #30） ----------------
+
+    fun exportOffline(book: Book, target: File) {
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { Offline.exportBook(store, book, target) }
+            toast(r.message)
+        }
+    }
+
+    fun importOffline(file: File) {
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { Offline.importBook(store, file) }
+            withContext(Dispatchers.Main) { reload() }
+            toast(r.message)
+        }
+    }
+
+    fun createBackup(target: File) {
+        scope.launch {
+            val n = withContext(Dispatchers.IO) { Backup.create(store, target, settings.backupIncludeLocalBooks) }
+            toast("备份完成：$n 个文件")
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = updateInfo ?: return
+        updateBusy = true
+        scope.launch {
+            val file = withContext(Dispatchers.IO) { Updater.download(info, File(store.dir, "updates")) }
+            withContext(Dispatchers.Main) {
+                updateBusy = false
+                updateFile = file
+                toast(if (file != null) "已下载并通过 SHA-256 校验：${file.name}" else "下载或校验失败，请手动前往发布页")
+            }
+        }
+    }
+
+    fun installUpdate() {
+        val file = updateFile ?: return
+        if (!Updater.install(file)) toast("当前系统不支持自动安装，请手动运行 ${file.absolutePath}")
+    }
+
+    // ---------------- 听书定时（#23） ----------------
+
+    fun startSleep(minutes: Int) {
+        sleepTimer.start(minutes)
+        sleepRemain = minutes
+        toast("已设置 ${minutes} 分钟后停止朗读")
+    }
+
+    fun cancelSleep() {
+        sleepTimer.cancel()
+        sleepRemain = 0
+    }
+
+    fun tickSleep() {
+        if (sleepRemain > 0) sleepRemain = sleepTimer.remainMinutes
+    }
+
+    fun shutdown() {
+        autoSync?.stop()
+        sleepTimer.cancel()
+        stopTts()
+        store.close()
     }
 }
