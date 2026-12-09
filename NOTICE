@@ -1,0 +1,38 @@
+Read a book
+Copyright 2026 Read a book contributors
+
+This product includes software developed by third parties. The list below covers
+runtime dependencies shipped in the desktop and Android builds.
+
+Desktop (JVM / Compose Desktop)
+- JetBrains Compose Multiplatform, Compose Material / Material3, Skiko
+  Apache License 2.0
+- Kotlin standard library, kotlinx.coroutines, kotlinx.serialization, kotlinx-datetime
+  Apache License 2.0
+- jsoup — MIT License
+- Mozilla Rhino — Mozilla Public License 2.0 (MPL-2.0)
+- Xerial SQLite JDBC — Apache License 2.0
+- SQLite — Public Domain
+- SLF4J API — MIT License
+- ZXing core (QR encoding) — Apache License 2.0
+
+Android
+- AndroidX / Jetpack Compose (BOM), Activity Compose — Apache License 2.0
+- OkHttp — Apache License 2.0
+
+Note on MPL-2.0: Rhino is distributed unmodified as a separate JAR (desktop) and
+as a separate dependency artifact (Android). Its file-level copyleft does not
+extend to this project's source files, and it may be distributed alongside
+Apache License 2.0 code.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
