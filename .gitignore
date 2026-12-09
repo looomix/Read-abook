@@ -6,7 +6,9 @@ build/
 
 # 打包与分发产物
 dist/
+# 只忽略构建产物 jar，保留 gradle wrapper
 *.jar
+!gradle/wrapper/gradle-wrapper.jar
 *.zip
 *.tar.gz
 *.apk
