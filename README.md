@@ -6,6 +6,24 @@
 
 > 本软件**不内置、不提供、不托管、不分发任何书源或书籍内容**。首次启动书源列表为空，需使用者自行导入其有权使用的来源。软件本身不提供内容搜索服务，仅按使用者导入的规则在本地发起请求并显示返回结果。
 
+## 下载
+
+1.0.0 各平台安装包见 [Releases](https://github.com/looomix/Read-abook/releases/latest)：
+
+| 平台 | 文件 | 说明 |
+|---|---|---|
+| Windows x64 | `Readabook-1.0.0.msi` | 安装包，内置 Java 运行时，双击安装 |
+| Windows x64 | `Read-abook-1.0.0-portable.zip` | 免安装便携包，解压后运行 `Readabook.exe` |
+| Android 8.0+ | `read-abook-1.0.0.apk` | 已签名正式包，可直接安装 |
+
+SHA-256：
+
+```
+ab44d9706170241af505bc525f57c3ed4f7e2ebb8e94dd6ca1e6b0180ed2dc2a  Readabook-1.0.0.msi
+0f9c1612c11292b10b453d6dca450cc989da0757bb8842fd3b22c1209cb5588d  Read-abook-1.0.0-portable.zip
+87caa922135539450469e2ea73cc1ebb22dddfde5f058d539f950e0f54f0dbe5  read-abook-1.0.0.apk
+```
+
 ## 平台与产物
 
 | 平台 | 形态 | 状态 |
