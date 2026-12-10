@@ -46,9 +46,10 @@ object Library {
             store.cache(book.id, index)?.let { return@withContext it }
             val text = when (book.kind) {
                 BookKind.LOCAL -> {
-                    val file = File(book.localPath)
                     val chapters = store.chapters(book.id)
-                    if (chapters.isEmpty()) "" else readLocal(file, chapters[index])
+                    // 目录被刷新/进度越界时 chapters[index] 会抛 IndexOutOfBounds，之前会把整条加载链路打断
+                    val chapter = chapters.getOrNull(index) ?: return@withContext ""
+                    readLocal(File(book.localPath), chapter)
                 }
                 BookKind.ONLINE -> {
                     val src = source ?: return@withContext ""
@@ -107,11 +108,18 @@ object Library {
     /** 本地 TXT 的章节正文按字符区间从文件读取，避免整本进内存。 */
     private fun readLocal(file: File, chapter: Chapter): String {
         val range = chapter.url.split(":")
-        if (range.size != 2) return file.readText()
+        // 离线包/EPUB 的 url 不是 "起:止" 形式，正文只存在缓存里，不能把 zip 当文本读
+        if (range.size != 2) return if (file.isFile && file.length() < 64L * 1024 * 1024) {
+            runCatching { file.readText() }.getOrDefault("")
+        } else ""
         val start = range[0].toIntOrNull() ?: 0
-        val end = range[1].toIntOrNull() ?: return file.readText()
+        val end = range[1].toIntOrNull() ?: return ""
         return runCatching {
-            file.readText().substring(start.coerceIn(0, file.length().toInt()), end.coerceIn(0, file.length().toInt()))
+            val text = file.readText()
+            // 之前用文件字节数当区间上界，中文字符数小于字节数，越界时 substring 会抛异常后静默返回空章
+            val from = start.coerceIn(0, text.length)
+            val to = end.coerceIn(from, text.length)
+            text.substring(from, to)
         }.getOrDefault("")
     }
 

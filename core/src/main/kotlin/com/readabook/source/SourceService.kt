@@ -12,7 +12,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import java.net.URLEncoder
@@ -129,7 +132,9 @@ object SourceService {
         if (comma > 0) {
             val tail = raw.substring(comma + 1).trim()
             if (tail.startsWith("{") && tail.endsWith("}")) {
+                // 书源里的请求配置常见单引号写法：{'method':'POST'}，严格 JSON 解析会失败
                 conf = runCatching { AppJson.parseToJsonElement(tail) as? JsonObject }.getOrNull()
+                    ?: runCatching { AppJson.parseToJsonElement(tail.replace('\'', '"')) as? JsonObject }.getOrNull()
                 if (conf != null) raw = raw.substring(0, comma).trim()
             }
         }
@@ -155,11 +160,16 @@ object SourceService {
         else Net.get(r.url, r.headers, r.charset)
 
     suspend fun search(s: BookSource, keyword: String, page: Int = 1): List<SearchResult> =
+        searchImpl(s, keyword, page).first
+
+    /** 搜索并带回失败类型，供书源体检区分"站点挂了"和"规则写错"，只发一次请求。 */
+    private suspend fun searchImpl(s: BookSource, keyword: String, page: Int = 1): Pair<List<SearchResult>, com.readabook.net.FailKind> =
         withContext(Dispatchers.IO) {
             val vars = mapOf("key" to keyword, "page" to page.toString(), "searchKey" to keyword)
-            val rq = req(s.searchUrl, s.url, headers(s), vars) ?: return@withContext emptyList()
+            val rq = req(s.searchUrl, s.url, headers(s), vars)
+                ?: return@withContext emptyList<SearchResult>() to com.readabook.net.FailKind.PARSE
             val resp = fetch(rq)
-            if (!resp.ok) return@withContext emptyList()
+            if (!resp.ok) return@withContext emptyList<SearchResult>() to resp.kind
             val ctx = Rules.Ctx(
                 html = resp.body,
                 json = if (resp.body.trimStart().startsWith("{") && s.ruleSearch?.bookList?.startsWith("$") == true) resp.body else null,
@@ -169,7 +179,7 @@ object SourceService {
             )
             val items = Rules.list(s.ruleSearch?.bookList, ctx)
             val seen = HashSet<String>()
-            items.mapNotNull { node ->
+            val hits = items.mapNotNull { node ->
                 runCatching {
                     val name = Rules.stringOn(s.ruleSearch?.name, node, ctx)
                     val bookUrl = Net.absolute(
@@ -191,23 +201,22 @@ object SourceService {
                     )
                 }.getOrNull()
             }
+            hits to if (hits.isEmpty()) com.readabook.net.FailKind.PARSE else com.readabook.net.FailKind.NONE
         }
 
     suspend fun searchAll(sources: List<BookSource>, keyword: String, page: Int = 1): List<SearchResult> =
         coroutineScope {
             val enabled = sources.filter { it.enabled && !it.searchUrl.isNullOrBlank() }
-            val gate = AtomicInteger(0)
+            // 之前用 AtomicInteger + Thread.sleep 自旋占着 IO 线程，换成信号量后并发上限一样但不再空转
+            val permits = kotlinx.coroutines.sync.Semaphore(10)
             val result = enabled.map { src ->
                 async(Dispatchers.IO) {
-                    // 10 路并发，避免打爆站点
-                    while (gate.get() >= 10) Thread.sleep(20)
-                    gate.incrementAndGet()
-                    try {
-                        search(src, keyword, page).take(40)
-                    } catch (e: Exception) {
-                        emptyList()
-                    } finally {
-                        gate.decrementAndGet()
+                    permits.withPermit {
+                        try {
+                            withTimeoutOrNull(25_000) { search(src, keyword, page).take(40) } ?: emptyList()
+                        } catch (e: Exception) {
+                            emptyList()
+                        }
                     }
                 }
             }.awaitAll().flatten()
@@ -283,28 +292,40 @@ object SourceService {
         all
     }
 
+    /**
+     * 抓正文。很多源把一章拆成多页（ruleContent.nextContentUrl），
+     * 之前只取第一页，读者看到的是被截断的半章，这里按规则继续翻页（最多 5 页，防跑飞）。
+     */
     suspend fun content(s: BookSource, chapter: Chapter): String = withContext(Dispatchers.IO) {
-        val rq = req(chapter.url, chapter.url, headers(s), emptyMap()) ?: return@withContext ""
-        val resp = fetch(rq)
-        if (!resp.ok) return@withContext ""
-        val ctx = Rules.Ctx(html = resp.body, url = resp.url, headers = headers(s))
-        var raw = Rules.string(s.ruleContent?.content, ctx)
-        if (raw.isBlank()) raw = Rules.string("@js:java.ajax(result)", ctx)
-        var text = if (raw.contains("<")) Rules.htmlToText(raw) else raw
-        text = Rules.applyReplaceChain(text, s.ruleContent?.replaceRegex)
-        text.trim()
+        val sb = StringBuilder()
+        var next = chapter.url
+        var guard = 0
+        while (next.isNotBlank() && guard < 5) {
+            guard++
+            val rq = req(next, next, headers(s), emptyMap()) ?: break
+            val resp = fetch(rq)
+            if (!resp.ok) break
+            val ctx = Rules.Ctx(html = resp.body, url = resp.url, headers = headers(s))
+            var raw = Rules.string(s.ruleContent?.content, ctx)
+            if (raw.isBlank()) raw = Rules.string("@js:java.ajax(result)", ctx)
+            var text = if (raw.contains("<")) Rules.htmlToText(raw) else raw
+            text = Rules.applyReplaceChain(text, s.ruleContent?.replaceRegex).trim()
+            if (text.isNotBlank()) {
+                if (sb.isNotEmpty()) sb.append("\n\n")
+                sb.append(text)
+            }
+            val pageUrl = Rules.string(s.ruleContent?.nextContentUrl, ctx)
+            if (pageUrl.isBlank()) break
+            val abs = Net.absolute(resp.url, pageUrl)
+            if (abs == next) break
+            next = abs
+        }
+        sb.toString().trim()
     }
 
     /** 单关键词试跑，同时带回失败归类。 */
-    private suspend fun probeSearch(s: BookSource, keyword: String): Pair<List<SearchResult>, com.readabook.net.FailKind> {
-        val vars = mapOf("key" to keyword, "page" to "1", "searchKey" to keyword)
-        val rq = req(s.searchUrl, s.url, headers(s), vars)
-            ?: return emptyList<SearchResult>() to com.readabook.net.FailKind.PARSE
-        val resp = fetch(rq)
-        if (!resp.ok) return emptyList<SearchResult>() to resp.kind
-        val list = runCatching { search(s, keyword, 1) }.getOrDefault(emptyList())
-        return list to if (list.isEmpty()) com.readabook.net.FailKind.PARSE else com.readabook.net.FailKind.NONE
-    }
+    private suspend fun probeSearch(s: BookSource, keyword: String): Pair<List<SearchResult>, com.readabook.net.FailKind> =
+        searchImpl(s, keyword, 1)
 
     /**
      * 书源调试器：不落库，把一条源在真实站点上逐段跑一遍，

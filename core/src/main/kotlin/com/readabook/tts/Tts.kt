@@ -78,6 +78,7 @@ object Tts {
         val safe = text.trim()
         if (safe.isEmpty()) return@withContext null
         val dir = File(System.getProperty("java.io.tmpdir"), "readabook-tts").apply { mkdirs() }
+        cleanupTemp(dir)
         val out = File(dir, "tts-${UUID.randomUUID()}.wav")
         when (engine) {
             "edge" -> if (TtsConst.edgeToken().isEmpty() ||
@@ -91,6 +92,16 @@ object Tts {
 
     private fun ratePercent(rate: Float): String = "${((rate - 1f) * 100).toInt()}%"
 
+    /** 朗读缓存不清理会一直涨（每段一个 wav），超过一天的直接删掉。 */
+    private fun cleanupTemp(dir: File) {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < cutoff) f.delete()
+            }
+        }
+    }
+
     // ---------------- Edge TTS ----------------
 
     private fun edgeToWav(text: String, voice: String, rate: Float, out: File): Boolean {
@@ -100,6 +111,7 @@ object Tts {
         }
         if (!ok || !mp3.exists()) return false
         val c = convert(mp3, out)
+        runCatching { mp3.delete() }
         return c
     }
 
@@ -189,8 +201,9 @@ object Tts {
     }
 
     private fun rawPost(url: String, body: String, key: String, out: File): Boolean {
-        val client = HttpClient.newHttpClient()
+        val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
         val req = java.net.http.HttpRequest.newBuilder(URI(url))
+            .timeout(Duration.ofSeconds(45))
             .header("Authorization", "Bearer $key")
             .header("Content-Type", "application/json")
             .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body))
@@ -221,7 +234,11 @@ object Tts {
                 os.contains("mac") -> ProcessBuilder("say", "-o", out.absolutePath, text.take(3000)).start()
                 else -> ProcessBuilder("espeak-ng", "-v", "zh", "-s", (175 * rate).toInt().toString(), "-w", out.absolutePath, text.take(3000)).start()
             }
-            process.waitFor()
+            // 系统语音偶尔会卡住不退出，必须给超时，否则整个朗读协程永久挂起
+            if (!process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return false
+            }
             out.exists() && out.length() > 1000
         } catch (e: Exception) {
             false
@@ -248,14 +265,15 @@ class Narrator {
 
     fun play(file: File) {
         stop()
-        val stream = AudioSystem.getAudioInputStream(file)
-        val c = AudioSystem.getClip()
-        c.open(stream)
-        clip = c
-        c.start()
+        // 合成/转码失败时文件可能不是合法音频，直接 open 会抛异常把朗读协程打断
+        runCatching {
+            val stream = AudioSystem.getAudioInputStream(file)
+            val c = AudioSystem.getClip()
+            c.open(stream)
+            clip = c
+            c.start()
+        }.onFailure { println("[tts] 播放失败：${it.message}") }
     }
-
-    fun isPlaying(): Boolean = clip?.isRunning == true
 
     fun pause() { clip?.stop() }
 

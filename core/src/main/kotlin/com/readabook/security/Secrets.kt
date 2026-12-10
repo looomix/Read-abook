@@ -68,10 +68,4 @@ object Secrets {
         aiApiKey = decrypt(dir, s.aiApiKey),
         syncEncryptPass = decrypt(dir, s.syncEncryptPass)
     )
-
-    fun mask(value: String): String = when {
-        value.isBlank() -> ""
-        value.length <= 4 -> "••••"
-        else -> value.take(2) + "••••" + value.takeLast(2)
-    }
 }

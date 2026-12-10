@@ -42,7 +42,7 @@ ab44d9706170241af505bc525f57c3ed4f7e2ebb8e94dd6ca1e6b0180ed2dc2a  Readabook-1.0.
 - **阅读**：真实行盒切页、行首行尾禁则、广告行剔除；单栏 / 双栏 / 滚动；字号行距段距页边距可调、自定义字体、三套纸色与夜间模式；禅模式、打字机模式、阅读尺、粘性章标题、卷折叠、隐私模糊模式、自定义快捷键。
 - **标注与知识**：拖选划线四色高亮、笔记锚点到章节与字符偏移、全书搜索并跳转到命中位置；笔记/高亮导出 Markdown 与 JSON（可批量导出供 Obsidian / Notion 使用）；人物卡、共现知识图谱、人物时间线；划词查词与 AI 翻译。
 - **书架**：继续阅读卡片、分类筛选、阅读热力图、连续天数、今日与近 7 天统计。
-- **听书**：旁白/对话分角色音色、音色映射与朗读过滤规则、定时停止、整章音频导出 zip、ffmpeg 倍速不变调；默认系统语音离线可用，OpenAI 兼容接口按需配置；Edge 引擎不内置第三方令牌，只有设置环境变量 `READABOOK_EDGE_TOKEN` 后才启用，失败自动回落系统语音；播放句正文高亮。
+- **听书**：旁白/对话分角色音色、音色映射与朗读过滤规则、定时停止、整章音频导出 zip；默认系统语音离线可用，OpenAI 兼容接口按需配置；Edge 引擎不内置第三方令牌，只有设置环境变量 `READABOOK_EDGE_TOKEN` 后才启用，失败自动回落系统语音；播放句正文高亮。
 - **伴读**：本地字符 n-gram 嵌入（无需 Key、零外传）+ BM25 混合检索；只索引已读章节，硬性防剧透；逐句引用自动回原文校验并标记 ✓/?；跨书/系列问答；AI 技能模板与自定义提示词；简繁转换、乱码修复、文本替换与清洗。
 - **接力与安全**：局域网二维码配对（6 位码，除 `/info` 外全部校验）、全量/增量同步、WebDAV 自动后台同步、冲突可视化处理；整书离线包导入导出、全量 zip 备份；OPDS 1.2 目录与 KOSync 风格进度接口；WebDAV 口令/API Key 使用 AES-GCM 静态加密，不明文落库；凭据传输另有 PBKDF2 派生加密。
 - **更新**：读取 `release.json` 比对版本、下载后强制 SHA-256 与大小校验，校验通过才提供安装入口。
@@ -53,12 +53,26 @@ ab44d9706170241af505bc525f57c3ed4f7e2ebb8e94dd6ca1e6b0180ed2dc2a  Readabook-1.0.
 ```bash
 ./gradlew run                    # 开发运行
 ./gradlew test                   # 单元 + 端到端测试（本地假站点跑通 搜索→详情→目录→正文）
+./gradlew test --tests '*LiveSourceTest*'   # 可选：真实书源联调，见下
 ./gradlew createDistributable    # 生成可运行目录 build/compose/binaries/main/app/Readabook
 ./gradlew packageMsi             # Windows MSI 安装包
 ./gradlew packageDeb             # Debian 安装包（需 dpkg）
 build/compose/binaries/main/app/Readabook/bin/Readabook --import book.epub   # 无界面导入（支持全部格式）
 python scripts/generate_icon.py  # 重新生成图标资源（需 Pillow）
 ```
+
+真实书源联调（默认跳过，不联网也能跑全量单测）：
+
+```bash
+# 先准备自己有权使用的书源 JSON（或从 GitHub 上的公开合集里挑选）
+set RAB_LIVE_SOURCES=D:\sources\my.json      # PowerShell: $env:RAB_LIVE_SOURCES='...'
+set RAB_LIVE_KEYWORD=剑来
+set RAB_LIVE_LIMIT=20
+./gradlew test --tests '*LiveSourceTest*' --no-build-cache
+# 单源排障：追加 RAB_DEBUG_NAME=书源名，配合 --tests '*DebugSourceTest*'
+```
+
+联调报告写到 `build/live-report.txt`，逐源列出"搜索条数 / 详情书名 / 目录章数 / 正文字数 / 耗时"。
 
 Windows 便携包：用 JDK 21 执行 `scripts/build-windows.ps1 -JdkHome <JDK路径> -JreHome <JRE路径>`，脚本用 jpackage 生成带 `Readabook.exe` 的应用目录（内置运行时，免安装）。
 
@@ -76,6 +90,13 @@ cd android
 未配置密钥库时 `assembleRelease` 仍会产出未签名包，不影响调试构建。密钥库与 `local.properties` 均已被 `.gitignore` 排除，不要提交到仓库。
 
 打包注意：jpackage 运行镜像必须包含 `java.sql`、`java.net.http`、`jdk.httpserver` 三个模块，否则局域网配对服务启动会抛 `NoClassDefFoundError`（桌面 `build.gradle.kts` 已配置）。
+
+## 质量与测试
+
+最近一次完整回归（2026-12，Windows 11 + JDK 21）：
+`./gradlew test --no-build-cache --rerun-tasks` → **7 个测试类、42 个用例、0 失败**（其中真实书源联调与单源排障两个用例默认跳过，需显式设置环境变量）。规则引擎另有 8 个离线固定样本用例，覆盖 JSONPath、嵌套 CSS、属性取值、`@js:`、`||` 分支、`<css>` 标签、`!0` 排除与死循环保护。
+
+真实书源联调抽取了 65 个公开 Legado 书源样本，只有 1 个（阅友小说）能完成搜索 → 详情 → 目录 → 正文全链路；其余为站点关停、Cloudflare 挑战页或依赖完整 Legado JS 桥（`source.loginUrl`、`{{eval()}}`、`java.connect`、`source.getVariable`、webView 等），本项目的轻量规则引擎按设计不实现。详细记录见 [`QA.md`](QA.md)。
 
 ## 目录
 

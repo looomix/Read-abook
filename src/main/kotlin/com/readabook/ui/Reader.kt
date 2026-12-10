@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -31,8 +32,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -66,6 +69,8 @@ fun ReaderScreen(state: AppState) {
     val density = LocalDensity.current
     val focus = remember { FocusRequester() }
     val fontFamily = remember(s.fontPath) { readBookFont(s.fontPath) }
+    // 自定义快捷键：设置里存 JSON，如 {"next":"RIGHT","tts":"T"}，缺省项用内置键位
+    val keyMap = remember(s.keyBindings) { parseKeyBindings(s.keyBindings) }
 
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     LaunchedEffect(book.id) { state.refreshAnnotations() }
@@ -84,10 +89,14 @@ fun ReaderScreen(state: AppState) {
             .focusRequester(focus).focusable()
             .onPreviewKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val keys = keyMap
                 when (e.key) {
-                    Key.DirectionLeft, Key.PageUp -> { turnPage(state, -1); true }
-                    Key.DirectionRight, Key.PageDown, Key.Spacebar, Key.Enter -> { turnPage(state, 1); true }
-                    Key.T -> { state.toggleTts(); true }
+                    keys["prev"] -> { turnPage(state, -1); true }
+                    keys["next"] -> { turnPage(state, 1); true }
+                    keys["tts"] -> { state.toggleTts(); true }
+                    keys["bookmark"] -> { state.addBookmark(state.pageIndex + 1); true }
+                    keys["toc"] -> { state.tocOpen = !state.tocOpen; true }
+                    keys["style"] -> { state.styleOpen = !state.styleOpen; true }
                     Key.Escape -> { if (chrome) chrome = false else state.leaveReader(); true }
                     else -> false
                 }
@@ -126,8 +135,23 @@ fun ReaderScreen(state: AppState) {
             }
         }
         val total = pages.size.coerceAtLeast(1)
-        LaunchedEffect(pages.size) { state.pageIndex = state.pageIndex.coerceIn(0, total - 1) }
-        state.pageCount = total
+        LaunchedEffect(total) {
+            // 在组合过程中写 state 会触发额外的重组合，放到 effect 里更稳
+            state.pageCount = total
+            if (state.pageIndex !in 0 until total) state.pageIndex = 0
+            state.pageOffset = pageOffsets.getOrElse(state.pageIndex) { 0 }
+        }
+        LaunchedEffect(state.pageIndex, total) {
+            state.pageOffset = pageOffsets.getOrElse(state.pageIndex.coerceIn(0, pageOffsets.lastIndex)) { 0 }
+        }
+        // 打开书/书内搜索跳转时，等分页完成再把光标定位到目标页
+        LaunchedEffect(total, displayText) {
+            val seek = state.pendingSeek ?: return@LaunchedEffect
+            val ratio = seek.toFloat() / displayText.length.coerceAtLeast(1)
+            state.pageIndex = (ratio * total).toInt().coerceIn(0, total - 1)
+            state.pageOffset = pageOffsets.getOrElse(state.pageIndex) { 0 }
+            state.pendingSeek = null
+        }
 
         if (s.pageMode == "scroll") {
             Box(Modifier.fillMaxSize()) {
@@ -138,6 +162,8 @@ fun ReaderScreen(state: AppState) {
                     Spacer(Modifier.height(4.dp))
                     Text(chapterTitle(state), style = MaterialTheme.typography.labelLarge.copy(color = muted))
                     Spacer(Modifier.height(22.dp))
+                    // EPUB 的原版式插图：滚动模式下按章节顺序展示（翻页模式保持纯文本分栏）
+                    if (book.rich) ChapterFigures(state.chapters.getOrNull(state.chapterIndex)?.htmlPath.orEmpty())
                     SelectableText(displayText, textStyle, spans, state.ttsRange,
                         Modifier.blur(if (s.privacyMode) 8.dp else 0.dp)) { range ->
                         state.selection = range
@@ -269,6 +295,9 @@ fun ReaderScreen(state: AppState) {
                         Spacer(Modifier.width(8.dp))
                     }
                     Text("查词", Modifier.clickable { state.lookupSelection() },
+                        style = MaterialTheme.typography.labelMedium.copy(color = Palette.Brass))
+                    Spacer(Modifier.width(12.dp))
+                    Text("翻译", Modifier.clickable { state.translateSelection() },
                         style = MaterialTheme.typography.labelMedium.copy(color = Palette.Brass))
                     Spacer(Modifier.width(12.dp))
                     Text("记笔记", Modifier.clickable { state.noteOpen = true },
@@ -737,4 +766,86 @@ fun readBookFont(path: String): FontFamily? {
     val file = File(path)
     if (!file.exists() || file.length() <= 0) return null
     return runCatching { FontFamily(androidx.compose.ui.text.platform.Font(file)) }.getOrNull()
+}
+
+/** 默认键位 + 设置里 JSON 覆盖：{"prev":"LEFT","next":"RIGHT","tts":"T","bookmark":"B","toc":"O","style":"S"}。 */
+private val defaultKeys: Map<String, Key> = mapOf(
+    "prev" to Key.DirectionLeft,
+    "next" to Key.DirectionRight,
+    "tts" to Key.T,
+    "bookmark" to Key.B,
+    "toc" to Key.O,
+    "style" to Key.S
+)
+
+private fun parseKeyBindings(raw: String): Map<String, Key> {
+    if (raw.isBlank()) return defaultKeys
+    val parsed = runCatching {
+        kotlinx.serialization.json.Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
+    }.getOrNull() ?: return defaultKeys
+    var out = defaultKeys
+    parsed.forEach { (action, el) ->
+        if (action !in defaultKeys) return@forEach
+        val name = runCatching {
+            (el as kotlinx.serialization.json.JsonPrimitive).content
+        }.getOrNull() ?: return@forEach
+        keyOf(name)?.let { k -> out = out + (action to k) }
+    }
+    return out
+}
+
+private fun keyOf(name: String): Key? = when (name.trim().uppercase()) {
+    "LEFT", "←" -> Key.DirectionLeft
+    "RIGHT", "→" -> Key.DirectionRight
+    "UP", "↑" -> Key.DirectionUp
+    "DOWN", "↓" -> Key.DirectionDown
+    "SPACE", "空格" -> Key.Spacebar
+    "ENTER", "回车" -> Key.Enter
+    "ESC", "ESC键" -> Key.Escape
+    "PGUP" -> Key.PageUp
+    "PGDN" -> Key.PageDown
+    else -> {
+        val c = name.trim().uppercase().singleOrNull() ?: return null
+        if (c in 'A'..'Z') Key(65L + (c - 'A')) else null
+    }
+}
+
+/**
+ * EPUB 章节里的插图。导入时图片被抽取到 <dataDir>/books/<id>/images/，
+ * 章节 HTML 里的 img src 已改写为 file:// 绝对路径，这里按顺序渲染前几张。
+ */
+@Composable
+private fun ChapterFigures(htmlPath: String) {
+    val figures = remember(htmlPath) { epubImages(htmlPath) }
+    if (figures.isEmpty()) return
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        figures.forEach { path ->
+            val bitmap = remember(path) {
+                runCatching {
+                    org.jetbrains.skia.Image.makeFromEncoded(File(path).readBytes()).toComposeImageBitmap()
+                }.getOrNull()
+            }
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)),
+                    contentScale = ContentScale.Fit
+                )
+            }
+        }
+    }
+}
+
+private fun epubImages(htmlPath: String): List<String> {
+    if (htmlPath.isBlank()) return emptyList()
+    val file = File(htmlPath)
+    if (!file.exists() || file.length() > 8L * 1024 * 1024) return emptyList()
+    return runCatching {
+        val doc = org.jsoup.Jsoup.parse(file, "UTF-8", "")
+        doc.select("img[src]").mapNotNull { el ->
+            val src = el.attr("src").removePrefix("file://")
+            src.takeIf { it.isNotBlank() && File(it).isFile }
+        }.take(6)
+    }.getOrDefault(emptyList())
 }

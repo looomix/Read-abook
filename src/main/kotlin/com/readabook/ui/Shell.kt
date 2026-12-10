@@ -514,17 +514,22 @@ private fun SourcesScreen(state: AppState) {
                         singleLine = true, shape = RoundedCornerShape(10.dp)
                     )
                     Spacer(Modifier.width(10.dp))
+                    var fetching by remember { mutableStateOf(false) }
                     Button(onClick = {
-                        state.busy = true
+                        if (fetching) return@Button
+                        fetching = true
                         state.scope.launch {
                             val body = runCatching { com.readabook.net.Net.get(url.trim()).body }.getOrNull()
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                state.busy = false
+                                // 之前借用全局 busy，会把"检测全部书源"按钮一起锁住，且拉取失败时状态卡住
+                                fetching = false
                                 if (body.isNullOrBlank()) state.toast("拉取失败，检查链接或网络")
                                 else state.importSources(body)
                             }
                         }
-                    }, shape = RoundedCornerShape(9.dp)) { Text(I18n.t("sources.pull")) }
+                    }, enabled = !fetching, shape = RoundedCornerShape(9.dp)) {
+                        Text(if (fetching) "拉取中…" else I18n.t("sources.pull"))
+                    }
                 }
             }
         }
@@ -615,7 +620,8 @@ private fun SourceRow(state: AppState, s: BookSource) {
 @Composable
 private fun StatsPanel(state: AppState) {
     val today = state.stats.lastOrNull()
-    val weekChars = state.stats.sumOf { it.second }
+    // stats 现在是近 28 天，周统计只取最后 7 条，否则"近 7 天"会变成"近四周"
+    val weekChars = state.stats.takeLast(7).sumOf { it.second }
     val streak = com.readabook.notes.Notebook.streak(state.stats)
     val cells = com.readabook.notes.Notebook.heatmap(state.stats, 21)
     Panel(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {

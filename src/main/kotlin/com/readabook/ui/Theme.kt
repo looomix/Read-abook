@@ -100,16 +100,6 @@ fun Panel(
 }
 
 @Composable
-fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.45f),
-        modifier = modifier
-    )
-}
-
-@Composable
 fun HealthPill(health: String) {
     val (label, color) = when (health) {
         "ok" -> "正常" to Color(0xFF3D7A5E)

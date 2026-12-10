@@ -63,8 +63,10 @@ object PageBreaker {
         val st = style.copy(textAlign = if (justify) TextAlign.Justify else TextAlign.Start)
         val raw = mutableListOf<String>()
         var remaining = text.trim()
-        var guard = 0
-        while (remaining.isNotEmpty() && guard++ < 2000) {
+        // 之前固定在 2000 页截断：整本未分章的大 TXT 会被悄悄截掉后半本。
+        // 改为"最多每屏 1 字"的理论上限，既能保证不死循环，也不会丢正文。
+        var guard = text.length + 10
+        while (remaining.isNotEmpty() && guard-- > 0) {
             val take = slice(measurer, remaining, st, colWidth, colHeight)
             if (take <= 0) break
             var cut = take

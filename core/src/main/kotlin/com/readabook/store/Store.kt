@@ -41,7 +41,9 @@ class Store(val dir: File) {
                 group_name TEXT, last_read INTEGER, json TEXT
             );
             CREATE TABLE IF NOT EXISTS chapter(
-                book_id TEXT, idx INTEGER, title TEXT, url TEXT, PRIMARY KEY(book_id, idx)
+                book_id TEXT, idx INTEGER, title TEXT, url TEXT,
+                volume INTEGER DEFAULT 0, words INTEGER DEFAULT 0, html_path TEXT DEFAULT '',
+                PRIMARY KEY(book_id, idx)
             );
             CREATE TABLE IF NOT EXISTS progress(
                 book_id TEXT PRIMARY KEY, idx INTEGER, off INTEGER, hash TEXT,
@@ -83,6 +85,23 @@ class Store(val dir: File) {
             );
             """.trimIndent()
         )
+        // 老库升级：章节的卷/字数/EPUB HTML 路径是后加的字段，缺列就补，不丢历史数据
+        ensureColumn("chapter", "volume", "INTEGER DEFAULT 0")
+        ensureColumn("chapter", "words", "INTEGER DEFAULT 0")
+        ensureColumn("chapter", "html_path", "TEXT DEFAULT ''")
+    }
+
+    private fun ensureColumn(table: String, column: String, ddl: String) {
+        val exists = runCatching {
+            conn.createStatement().use { st ->
+                st.executeQuery("PRAGMA table_info($table)").use { rs ->
+                    var found = false
+                    while (rs.next()) if (rs.getString("name") == column) found = true
+                    found
+                }
+            }
+        }.getOrDefault(true)
+        if (!exists) runCatching { exec("ALTER TABLE $table ADD COLUMN $column $ddl") }
     }
 
     /** SQLite JDBC 单次 execute 只执行第一条语句，这里按分号拆分逐条执行。 */
@@ -115,8 +134,14 @@ class Store(val dir: File) {
 
     @Synchronized
     fun deleteSource(id: String) {
+        // 以前只删 source/book 两行，章节、缓存、笔记、进度全成了孤儿数据
+        val bookIds = mutableListOf<String>()
+        conn.prepareStatement("SELECT id FROM book WHERE source_id=?").use { ps ->
+            ps.setString(1, id)
+            ps.executeQuery().use { rs -> while (rs.next()) bookIds += rs.getString(1) }
+        }
+        bookIds.forEach { deleteBook(it) }
         conn.prepareStatement("DELETE FROM source WHERE id=?").use { it.setString(1, id); it.executeUpdate() }
-        conn.prepareStatement("DELETE FROM book WHERE source_id=?").use { it.setString(1, id); it.executeUpdate() }
     }
 
     @Synchronized
@@ -154,11 +179,20 @@ class Store(val dir: File) {
 
     @Synchronized
     fun chapters(bookId: String): List<Chapter> =
-        conn.prepareStatement("SELECT idx,title,url FROM chapter WHERE book_id=? ORDER BY idx").use { ps ->
+        conn.prepareStatement(
+            "SELECT idx,title,url,volume,words,html_path FROM chapter WHERE book_id=? ORDER BY idx"
+        ).use { ps ->
             ps.setString(1, bookId)
             ps.executeQuery().use { rs ->
                 buildList {
-                    while (rs.next()) add(Chapter(bookId, rs.getInt(1), rs.getString(2), rs.getString(3)))
+                    while (rs.next()) add(
+                        Chapter(
+                            bookId, rs.getInt(1), rs.getString(2), rs.getString(3),
+                            volume = rs.getInt(4) != 0,
+                            wordCount = rs.getInt(5),
+                            htmlPath = rs.getString(6).orEmpty()
+                        )
+                    )
                 }
             }
         }
@@ -168,9 +202,12 @@ class Store(val dir: File) {
         conn.autoCommit = false
         try {
             conn.prepareStatement("DELETE FROM chapter WHERE book_id=?").use { it.setString(1, bookId); it.executeUpdate() }
-            conn.prepareStatement("INSERT INTO chapter(book_id,idx,title,url) VALUES(?,?,?,?)").use { ps ->
+            conn.prepareStatement(
+                "INSERT INTO chapter(book_id,idx,title,url,volume,words,html_path) VALUES(?,?,?,?,?,?,?)"
+            ).use { ps ->
                 list.forEach {
                     ps.setString(1, it.bookId); ps.setInt(2, it.index); ps.setString(3, it.title); ps.setString(4, it.url)
+                    ps.setInt(5, if (it.volume) 1 else 0); ps.setInt(6, it.wordCount); ps.setString(7, it.htmlPath)
                     ps.addBatch()
                 }
                 ps.executeBatch()
@@ -235,6 +272,34 @@ class Store(val dir: File) {
     fun putCache(bookId: String, idx: Int, text: String) {
         conn.prepareStatement("INSERT OR REPLACE INTO content_cache(book_id,idx,text) VALUES(?,?,?)").use { ps ->
             ps.setString(1, bookId); ps.setInt(2, idx); ps.setString(3, text); ps.executeUpdate()
+        }
+    }
+
+    /** 整本导入时上千章逐条写库会明显拖慢导入，这里合成一个事务。 */
+    @Synchronized
+    fun putCacheBatch(bookId: String, items: List<Pair<Int, String>>) {
+        if (items.isEmpty()) return
+        conn.autoCommit = false
+        try {
+            conn.prepareStatement("INSERT OR REPLACE INTO content_cache(book_id,idx,text) VALUES(?,?,?)").use { ps ->
+                items.forEach { (idx, text) ->
+                    ps.setString(1, bookId); ps.setInt(2, idx); ps.setString(3, text); ps.addBatch()
+                }
+                ps.executeBatch()
+            }
+            conn.commit()
+        } catch (e: Exception) {
+            conn.rollback()
+        } finally {
+            conn.autoCommit = true
+        }
+    }
+
+    /** 备份前把 WAL 落盘，否则只拷 .db 会丢掉最近写入的内容。 */
+    @Synchronized
+    fun checkpoint() {
+        runCatching {
+            conn.createStatement().use { it.execute("PRAGMA wal_checkpoint(TRUNCATE)") }
         }
     }
 
@@ -529,6 +594,7 @@ class Store(val dir: File) {
             }
         }
 
+    @Synchronized
     fun clearCache() {
         conn.createStatement().use { it.execute("DELETE FROM content_cache") }
     }

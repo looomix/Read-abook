@@ -26,6 +26,12 @@ object Audio {
         return out
     }
 
+    /** 判断一段文字是否命中过滤规则（朗读时按段过滤，避免整体删除后偏移错位）。 */
+    fun matchesAny(text: String, rules: String): Boolean =
+        rules.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.any { rule ->
+            runCatching { Regex(rule, RegexOption.MULTILINE).containsMatchIn(text) }.getOrDefault(false)
+        }
+
     /** 角色音色映射：每行 `角色=音色ID`。 */
     fun voiceFor(role: String, rules: String, fallback: String): String {
         rules.lineSequence().map { it.trim() }.filter { it.contains('=') }.forEach { line ->
@@ -65,18 +71,6 @@ object Audio {
         }
         tempDir.deleteRecursively()
         return ok to if (ok == segments.size) "导出完成：$ok 段" else "部分失败：$ok/${segments.size} 段"
-    }
-
-    /** ffmpeg atempo 变速不变调；没有 ffmpeg 时返回 false，由调用方提示用户。 */
-    fun tempo(src: File, dst: File, rate: Float): Boolean {
-        if (rate !in 0.5f..2.0f) return false
-        return runCatching {
-            val p = ProcessBuilder(
-                "ffmpeg", "-y", "-loglevel", "error", "-i", src.absolutePath,
-                "-filter:a", "atempo=$rate", dst.absolutePath
-            ).redirectErrorStream(true).start()
-            p.waitFor() == 0 && dst.exists() && dst.length() > 1000
-        }.getOrDefault(false)
     }
 }
 

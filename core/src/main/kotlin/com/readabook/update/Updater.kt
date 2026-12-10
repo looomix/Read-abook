@@ -59,8 +59,14 @@ object Updater {
         val ext = info.url.substringAfterLast('.', "exe").take(5).ifBlank { "exe" }
         val target = File(dir, "Read-abook-${info.version}.$ext")
         val ok = runCatching {
-            val req = HttpRequest.newBuilder(URI(info.url)).GET().build()
-            val resp = HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofFile(target.toPath()))
+            val req = HttpRequest.newBuilder(URI(info.url))
+                .timeout(java.time.Duration.ofMinutes(5))
+                .GET().build()
+            val client = HttpClient.newBuilder()
+                .connectTimeout(java.time.Duration.ofSeconds(15))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build()
+            val resp = client.send(req, HttpResponse.BodyHandlers.ofFile(target.toPath()))
             resp.statusCode() in 200..299
         }.getOrDefault(false)
         if (!ok) { target.delete(); return@withContext null }

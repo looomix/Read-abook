@@ -36,6 +36,8 @@ object Importer {
         val ext = file.extension.lowercase()
         require(ext in supportedExtensions) { "暂不支持 .${file.name}（支持：${describe()}）" }
         require(file.exists() && file.length() > 0) { "文件不存在或为空" }
+        // 纯文本/Markdown 会整本读入内存，超大文件直接拒绝，避免导入时 OOM 闪退
+        require(file.length() <= 96L * 1024 * 1024) { "文件超过 96MB，请先拆分后再导入" }
 
         val id = UUID.randomUUID().toString()
         val assetDir = File(store.dir, "books/$id").apply { mkdirs() }
@@ -109,7 +111,7 @@ object Importer {
     private fun persist(store: Store, book: Book, chapters: List<Chapter>, texts: List<String>) {
         store.saveBook(book)
         store.saveChapters(book.id, chapters)
-        chapters.forEachIndexed { i, _ -> store.putCache(book.id, i, texts.getOrElse(i) { "" }) }
+        store.putCacheBatch(book.id, chapters.indices.map { it to texts.getOrElse(it) { "" } })
     }
 
     // ---------------- EPUB ----------------
@@ -127,7 +129,8 @@ object Importer {
         } ?: zip.entries().toList().firstOrNull { it.name.endsWith(".opf") }?.name
         ?: error("EPUB 缺少 OPF 清单，文件可能损坏")
 
-        val opf = zip.getInputStream(zip.getEntry(opfPath)).bufferedReader().readText()
+        val opfEntry = zip.getEntry(opfPath) ?: error("EPUB 缺少 OPF 清单，文件可能损坏")
+        val opf = zip.getInputStream(opfEntry).bufferedReader().readText()
         val base = opfPath.substringBeforeLast('/', "")
         val manifest = Regex("<item\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(opf).map { tag ->
             val attrs = attributes(tag.value)

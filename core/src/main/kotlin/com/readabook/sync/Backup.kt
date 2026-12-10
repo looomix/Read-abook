@@ -116,6 +116,8 @@ object Backup {
     /** 全量备份：数据库 + 本地书资源，供换机或重装前保存。 */
     fun create(store: Store, target: File, includeLocalBooks: Boolean = true): Int = runCatching {
         var files = 0
+        // WAL 模式下只拷 .db 会丢失最近写入，先 checkpoint 再打包
+        store.checkpoint()
         ZipOutputStream(target.outputStream().buffered()).use { zip ->
             val db = File(store.dir, "readabook.db")
             if (db.exists()) {
@@ -135,11 +137,6 @@ object Backup {
         }
         files
     }.getOrDefault(0)
-
-    /** 备份恢复需要关闭数据库连接，因此落地到临时目录并给出明确提示。 */
-    fun restorePreview(file: File): List<String> = runCatching {
-        ZipFile(file).use { zip -> zip.entries().toList().map { it.name }.take(200) }
-    }.getOrDefault(emptyList())
 }
 
 /** 定时自动同步：失败不打断阅读，冲突写入 visible 列表。 */
@@ -191,17 +188,18 @@ class AutoSync(
 
 /** OPDS 1.2 目录：任何支持 OPDS 的阅读器都能通过局域网地址订阅书架。 */
 object Opds {
-    fun feed(store: Store, host: String, port: Int): String = buildString {
+    fun feed(store: Store, host: String, port: Int, code: String = ""): String = buildString {
+        val q = if (code.isBlank()) "" else "?code=$code"
         append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
         append("<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:opds=\"http://opds-spec.org/2010/catalog\">")
         append("<id>urn:uuid:read-abook-shelf</id><title>Read abook 书架</title><updated>${java.time.Instant.now()}</updated>")
-        append("<link rel=\"self\" href=\"http://$host:$port/opds\" type=\"application/atom+xml\"/>")
+        append("<link rel=\"self\" href=\"http://$host:$port/opds$q\" type=\"application/atom+xml\"/>")
         store.allBooks().forEach { b ->
             append("<entry><id>urn:uuid:${b.id}</id><title>${escape(b.title)}</title>")
             append("<author><name>${escape(b.author.ifBlank { "佚名" })}</name></author>")
             append("<summary>${escape(b.intro.take(200))}</summary>")
             append("<updated>${java.time.Instant.ofEpochMilli(b.lastReadAt)}</updated>")
-            append("<link rel=\"http://opds-spec.org/acquisition\" href=\"http://$host:$port/book/${b.id}\" type=\"text/plain\"/>")
+            append("<link rel=\"http://opds-spec.org/acquisition\" href=\"http://$host:$port/book/${b.id}$q\" type=\"text/plain\"/>")
             append("</entry>")
         }
         append("</feed>")

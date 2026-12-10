@@ -125,7 +125,18 @@ object Net {
                 .timeout(Duration.ofSeconds(timeoutSec))
                 .header("User-Agent", UA)
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
-            headers.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) builder.header(k.trim(), v.trim()) }
+            // 有些书源带 Host/Connection/Content-Length 等受限头，直接塞给 HttpClient 会抛 IllegalArgumentException，
+            // 结果本该成功的请求被当成"连接失败"。
+            val restricted = setOf(
+                "host", "connection", "content-length", "upgrade", "expect",
+                "transfer-encoding", "keep-alive", "proxy-connection", "te", "trailer"
+            )
+            headers.forEach { (k, v) ->
+                val key = k.trim()
+                if (key.isNotBlank() && v.isNotBlank() && key.lowercase() !in restricted) {
+                    runCatching { builder.header(key, v.trim()) }
+                }
+            }
             if (method == "POST") {
                 builder.POST(HttpRequest.BodyPublishers.ofString(body ?: "", Charsets.UTF_8))
             } else {

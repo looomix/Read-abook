@@ -32,6 +32,7 @@ import com.readabook.tts.Narrator
 import com.readabook.tts.Tts
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.UUID
 
@@ -107,7 +108,11 @@ class AppState(val store: Store) {
     var findHits by mutableStateOf<List<SearchHit>>(emptyList())
     var findBusy by mutableStateOf(false)
     var bookmarks by mutableStateOf<List<Bookmark>>(emptyList())
-    var stats by mutableStateOf(store.readingStats(7))
+    var stats by mutableStateOf(store.readingStats(28))
+    /** 当前章内字符偏移，离开阅读页时随进度一起落库，下次打开能回到原位置。 */
+    var pageOffset by mutableStateOf(0)
+    /** 打开书/跳转章节后需要定位到的字符偏移，由阅读页在分页完成后消费。 */
+    var pendingSeek by mutableStateOf<Int?>(null)
     var crashNotice by mutableStateOf(AppLog.lastCrash())
 
     // 标注与知识管理
@@ -132,19 +137,20 @@ class AppState(val store: Store) {
 
     private var sessionStart = 0L
     private var sessionChars = 0
+    private var settingsSaveJob: Job? = null
     private val aiCache = HashMap<String, Ai.Answer>()
 
-    val deviceId: String by lazy {
-        val s = settings
-        if (s.deviceId.isBlank()) {
-            val id = UUID.randomUUID().toString().take(8)
-            settings = s.copy(deviceId = id)
-            store.saveSettings(settings)
-            id
-        } else s.deviceId
-    }
+    /** 设备标识在构造期就定下来并落库，避免 lazy 首次访问发生在 Compose 组合中触发状态写。 */
+    val deviceId: String
 
     init {
+        val loaded = settings
+        deviceId = loaded.deviceId.ifBlank {
+            UUID.randomUUID().toString().take(8).also {
+                settings = loaded.copy(deviceId = it)
+                store.saveSettings(Secrets.protect(store.dir, settings))
+            }
+        }
         I18n.set(I18n.of(settings.language))
         AppLog.info("启动：${store.dir.absolutePath}")
         if (store.skills().isEmpty()) Studio.builtinSkills().forEach { store.saveSkill(it) }
@@ -167,10 +173,24 @@ class AppState(val store: Store) {
         }
     }
 
+    /**
+     * 设置项每次变更立即更新界面，落库延后 400ms 合并。
+     * 之前滑杆每拖一像素、密码框每敲一个字符都同步写一次 SQLite + AES 加密，长文本输入会明显卡顿。
+     */
     fun saveSettings(block: (Settings) -> Settings) {
         settings = block(settings)
-        store.saveSettings(Secrets.protect(store.dir, settings))
         I18n.set(I18n.of(settings.language))
+        settingsSaveJob?.cancel()
+        settingsSaveJob = scope.launch {
+            delay(400)
+            runCatching { store.saveSettings(Secrets.protect(store.dir, settings)) }
+        }
+    }
+
+    /** 退出前把未落库的设置写完。 */
+    fun flushSettings() {
+        settingsSaveJob?.cancel()
+        runCatching { store.saveSettings(Secrets.protect(store.dir, settings)) }
     }
 
     fun reload() {
@@ -263,18 +283,33 @@ class AppState(val store: Store) {
                 withContext(Dispatchers.Main) { busy = false; toast("没有需要检测的书源") }
                 return@launch
             }
-            var ok = 0
+            val okCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val done = java.util.concurrent.atomic.AtomicInteger(0)
             try {
-                list.forEach { s ->
-                    val r = runCatching { SourceService.check(s) }
-                        .getOrElse { ValidationResult(false, "异常", it.message ?: "检测失败") }
-                    if (r.ok) ok++
-                    store.saveSource(s.copy(
-                        health = if (r.ok) "ok" else "fail",
-                        lastCheckAt = System.currentTimeMillis(),
-                        failCount = if (r.ok) 0 else s.failCount + 1,
-                        note = "${r.stage}：${r.detail}"
-                    ))
+                // 串行体检在几十个源时要跑十几分钟，这里 4 路并发 + 单源 60 秒硬超时
+                coroutineScope {
+                    val permits = kotlinx.coroutines.sync.Semaphore(4)
+                    list.map { s ->
+                        async(Dispatchers.IO) {
+                            permits.withPermit {
+                                val r = withTimeoutOrNull(60_000) {
+                                    runCatching { SourceService.check(s) }
+                                        .getOrElse { ValidationResult(false, "异常", it.message ?: "检测失败") }
+                                } ?: ValidationResult(false, "超时", "60 秒无响应")
+                                if (r.ok) okCount.incrementAndGet()
+                                runCatching {
+                                    store.saveSource(s.copy(
+                                        health = if (r.ok) "ok" else "fail",
+                                        lastCheckAt = System.currentTimeMillis(),
+                                        failCount = if (r.ok) 0 else s.failCount + 1,
+                                        note = "${r.stage}：${r.detail}"
+                                    ))
+                                }
+                                val n = done.incrementAndGet()
+                                withContext(Dispatchers.Main) { toast("书源检测 $n/${list.size}") }
+                            }
+                        }
+                    }.awaitAll()
                 }
             } finally {
                 withContext(Dispatchers.Main) {
@@ -282,7 +317,7 @@ class AppState(val store: Store) {
                     busy = false
                 }
             }
-            toast("检测完成：$ok/${list.size} 正常")
+            toast("检测完成：${okCount.get()}/${list.size} 正常")
         }
     }
 
@@ -369,26 +404,40 @@ class AppState(val store: Store) {
         currentBook = book
         sessionStart = System.currentTimeMillis()
         sessionChars = 0
+        loadingText = true
         scope.launch {
-            val src = store.allSources().firstOrNull { it.localId == book.sourceId }
-            val chs = Library.ensureChapters(store, src, book)
-            val p = store.progress(book.id)
-            val idx = p?.chapterIndex?.coerceIn(0, (chs.size - 1).coerceAtLeast(0)) ?: 0
-            val text = Library.chapterText(store, src, book, idx)
-            withContext(Dispatchers.Main) {
-                chapters = chs
-                chapterIndex = idx
-                chapterText = text.ifBlank {
-                    if (chs.isEmpty()) "这本书还没有章节。请检查书源，或在「书源」里试跑该源。" else ""
+            var reload = false
+            runCatching {
+                val src = store.allSources().firstOrNull { it.localId == book.sourceId }
+                val chs = Library.ensureChapters(store, src, book)
+                val p = store.progress(book.id)
+                val idx = p?.chapterIndex?.coerceIn(0, (chs.size - 1).coerceAtLeast(0)) ?: 0
+                val text = Library.chapterText(store, src, book, idx)
+                withContext(Dispatchers.Main) {
+                    chapters = chs
+                    chapterIndex = idx
+                    chapterText = text.ifBlank {
+                        if (chs.isEmpty()) "这本书还没有章节。请检查书源，或在「书源」里试跑该源。" else ""
+                    }
+                    pageIndex = 0
+                    pageOffset = 0
+                    // 上次读到的章内位置，等分页完成后由阅读页消费
+                    pendingSeek = p?.takeIf { it.chapterIndex == idx && it.charOffset > 0 }?.charOffset
+                    bookmarks = store.bookmarks(book.id)
+                    characters = store.characters(book.id)
+                    screen = Screen.READER
+                    reload = text.isBlank() && chs.isNotEmpty()
                 }
-                pageIndex = 0
-                bookmarks = store.bookmarks(book.id)
-                characters = store.characters(book.id)
-                screen = Screen.READER
-                loadingText = false
+                prefetch(idx + 1)
+            }.onFailure { e ->
+                AppLog.error("打开图书失败", e)
+                withContext(Dispatchers.Main) {
+                    toast("打开《${book.title}》失败：${e.message ?: "未知错误"}")
+                    screen = Screen.SHELF
+                }
             }
-            if (text.isBlank() && chs.isNotEmpty()) loadChapter(idx)
-            prefetch(idx + 1)
+            withContext(Dispatchers.Main) { loadingText = false }
+            if (reload) loadChapter(chapterIndex)
         }
     }
 
@@ -399,16 +448,27 @@ class AppState(val store: Store) {
         loadingText = true
         chapterIndex = index
         pageIndex = 0
+        pageOffset = 0
         scope.launch {
-            val src = store.allSources().firstOrNull { it.localId == book.sourceId }
-            val text = Library.chapterText(store, src, book, index)
-            withContext(Dispatchers.Main) {
-                chapterText = text.ifBlank { "（本章抓取为空，可能是书源失效或需要登录。可在「书源」里试跑排查。）" }
-                loadingText = false
-                bookmarks = store.bookmarks(book.id)
+            var text = ""
+            var failure: Throwable? = null
+            try {
+                val src = store.allSources().firstOrNull { it.localId == book.sourceId }
+                text = Library.chapterText(store, src, book, index)
+            } catch (e: Throwable) {
+                failure = e
             }
-            persistProgress(index, 0)
-            prefetch(index + 1)
+            withContext(Dispatchers.Main) {
+                chapterText = if (text.isBlank()) "（本章抓取为空，可能是书源失效或需要登录。可在「书源」里试跑排查。）" else text
+                // 无论成功失败都必须复位，否则异常时加载指示会一直转，看起来就是卡死
+                loadingText = false
+                bookmarks = runCatching { store.bookmarks(book.id) }.getOrDefault(emptyList())
+                failure?.let { toast("本章加载失败：${it.message ?: "未知错误"}") }
+            }
+            if (text.isNotBlank()) {
+                runCatching { persistProgress(index, 0) }
+                prefetch(index + 1)
+            }
         }
     }
 
@@ -443,8 +503,8 @@ class AppState(val store: Store) {
     fun flushSession() {
         if (sessionStart <= 0L) return
         val ms = System.currentTimeMillis() - sessionStart
-        if (sessionChars > 0 && ms > 5000) store.addReading(sessionChars, ms)
-        stats = store.readingStats(7)
+        if (sessionChars > 0 && ms > 5000) runCatching { store.addReading(sessionChars, ms) }
+        stats = runCatching { store.readingStats(28) }.getOrDefault(stats)
         sessionStart = System.currentTimeMillis()
         sessionChars = 0
     }
@@ -452,7 +512,7 @@ class AppState(val store: Store) {
     fun leaveReader() {
         flushSession()
         stopTts()
-        persistProgress(chapterIndex, 0)
+        persistProgress(chapterIndex, pageOffset)
         sessionStart = 0
         screen = Screen.SHELF
     }
@@ -532,20 +592,22 @@ class AppState(val store: Store) {
         ttsPlaying = true
         ttsPaused = false
         ttsJob = scope.launch {
-            // 用与阅读页完全一致的文本切段，偏移才能直接用于高亮
+            // 用与阅读页完全一致的文本切段，偏移才能直接用于高亮；
+            // 先套用"朗读过滤"正则，再切分，这样偏移依旧对得上原文本
             val display = PageBreaker.prepare(chapterText, settings.indent)
             val segments = Tts.segment(display)
+                .filterNot { seg -> Audio.matchesAny(seg.text, settings.ttsFilters) }
+            if (segments.isEmpty()) { toast("本章内容被朗读过滤规则全部跳过"); return@launch }
             // 生产/消费分离：合成第 i 段时，i+1 已在队列里，播放不空档
             val files = Channel<Pair<Int, File?>>(capacity = 2)
             val producer = launch {
                 var failures = 0
                 for ((i, seg) in segments.withIndex()) {
                     if (!ttsPlaying) break
-                    val voice = when {
-                        !settings.ttsRoleSwitch -> settings.ttsVoice
-                        seg.role == "dialogue" -> settings.ttsVoice.ifBlank { "zh-CN-YunxiNeural" }
-                        else -> "zh-CN-XiaoxiaoNeural"
-                    }
+                    // 分角色朗读：旁白/对话分别取设置里映射的音色，未配置则回落到默认
+                    val fallback = settings.ttsVoice.ifBlank { "zh-CN-XiaoxiaoNeural" }
+                    val voice = if (!settings.ttsRoleSwitch) fallback
+                    else Audio.voiceFor(seg.role, settings.roleVoices, fallback)
                     val file = Tts.synthesize(
                         seg.text.take(600), voice, settings.ttsRate, settings.ttsEngine,
                         settings.aiBaseUrl, settings.aiApiKey
@@ -661,14 +723,20 @@ class AppState(val store: Store) {
     fun buildIndex() {
         val cfg = aiCfg()
         val book = currentBook ?: return
+        if (chapters.isEmpty()) { toast("还没有章节，无法建索引"); return }
         aiBusy = true
         scope.launch {
-            val map = chapters.indices.associateWith { Library.readTextSync(store, book, it) }
+            // 只索引"读到当前章"为止，既符合防剧透承诺，也避免把整本书正文一次性堆进内存
+            val upTo = chapterIndex.coerceIn(0, chapters.lastIndex)
+            val map = (0..upTo).associateWith { Library.readTextSync(store, book, it) }
             val built = runCatching { Ai.indexBook(store, book.id, map, cfg) }.isSuccess
             withContext(Dispatchers.Main) {
                 aiBusy = false
                 aiCache.clear()
-                toast(if (built) "索引已建立（本地嵌入，不剧透后文）" else "索引失败，检查文本")
+                toast(
+                    if (built) "已索引前 ${upTo + 1} 章（读到哪索引到哪，不剧透后文）"
+                    else "索引失败，检查文本"
+                )
             }
         }
     }
@@ -849,11 +917,26 @@ class AppState(val store: Store) {
 
     // ---------------- 标注 / 笔记 / 知识（#13 #14 #15 #16 #17） ----------------
 
+    /**
+     * 刷新批注与关系图。之前直接在 UI 线程读全库批注并重建图，
+     * 长篇（上千章）打开阅读页会明显顿住，这里整体挪到 IO 线程。
+     */
     fun refreshAnnotations() {
         val book = currentBook ?: return
-        notes = store.notes(book.id)
-        highlights = store.highlights(book.id)
-        graph = Studio.buildGraph(characters, chapters.associate { it.index to store.cache(book.id, it.index).orEmpty() })
+        val snapshot = chapters
+        scope.launch {
+            val n = runCatching { store.notes(book.id) }.getOrDefault(emptyList())
+            val h = runCatching { store.highlights(book.id) }.getOrDefault(emptyList())
+            val cards = runCatching { store.characters(book.id) }.getOrDefault(emptyList())
+            val texts = snapshot.associate { it.index to store.cache(book.id, it.index).orEmpty() }
+            val g = runCatching { Studio.buildGraph(cards, texts) }.getOrDefault(KnowledgeGraph(emptyList(), emptyList()))
+            withContext(Dispatchers.Main) {
+                notes = n
+                highlights = h
+                graph = g
+                if (cards.isNotEmpty()) characters = cards
+            }
+        }
     }
 
     fun addHighlight(selected: String, color: String) {
@@ -897,14 +980,48 @@ class AppState(val store: Store) {
 
     fun jumpToHit(chapter: Int, offset: Int) {
         if (chapter !in chapters.indices) return
+        // 之前先 jumpTo 再按"旧章节"的文本算页号，落点经常跳错章
+        pendingSeek = offset.coerceAtLeast(0)
         jumpTo(chapter)
+    }
+
+    /** AI 翻译选中段落，结果复用伴读面板展示。 */
+    fun translateSelection() {
+        val word = selectedText.trim()
+        if (word.isBlank()) { toast("先选中一段文字"); return }
+        val cfg = aiCfg()
+        if (!cfg.ready) { toast("翻译需要先在设置里填写 AI 接口与 Key"); return }
+        aiBusy = true
         scope.launch {
-            val display = PageBreaker.prepare(chapterText, settings.indent)
-            val at = offset.coerceIn(0, display.length)
-            // 用页内字符数定位到大致页，再让滚动/翻页落点尽量接近命中位置
-            val ratio = if (display.isEmpty()) 0f else at.toFloat() / display.length
+            val out = runCatching { Notebook.translate(word, "中文", cfg) }.getOrNull()
             withContext(Dispatchers.Main) {
-                pageIndex = (ratio * pageCount).toInt().coerceIn(0, pageCount - 1)
+                aiBusy = false
+                if (out.isNullOrBlank()) toast("翻译失败，检查接口配置") else { aiAnswer = out; aiOpen = true }
+            }
+        }
+    }
+
+    /** 跨书问答：在系列/同作者的多本书之间找线索，只取各自的已读进度，不越界。 */
+    fun askCrossBooks(question: String) {
+        val q = question.trim()
+        if (q.isBlank()) return
+        if (books.size < 2) { toast("书架里至少要有两本书才能跨书问答"); return }
+        val cfg = aiCfg()
+        if (!cfg.ready && !settings.localEmbedding) { toast("先在设置里填 AI 接口与 Key"); return }
+        aiBusy = true
+        scope.launch {
+            val chosen = books.take(6)
+            val upTo = chosen.associate { b -> b.id to ((store.progress(b.id)?.chapterIndex ?: 0)) }
+            val ans = runCatching {
+                Studio.askAcrossBooks(store, chosen.map { it.id }, upTo, cfg, settings.aiPersona, q)
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                aiBusy = false
+                if (ans == null) toast("跨书检索失败") else {
+                    aiAnswer = ans.text
+                    aiRefs = ans.refs.map { it.chapterIndex to it.snippet }
+                    aiOpen = true
+                }
             }
         }
     }
@@ -934,11 +1051,22 @@ class AppState(val store: Store) {
     fun refreshSubscriptions() {
         scope.launch {
             var total = 0
+            // 同一条订阅连续刷新不能把书源越刷越多：按 url 复用已有 localId，并保留体检状态
+            val existing = runCatching { store.allSources() }.getOrDefault(emptyList()).associateBy { it.url }
             subscriptions.filter { it.enabled }.forEach { sub ->
                 val body = runCatching { com.readabook.net.Net.get(sub.url).body }.getOrNull().orEmpty()
                 val parsed = SourceService.parseSources(body)
                 if (parsed.isNotEmpty()) {
-                    parsed.forEach { s -> store.saveSource(s.copy(localId = s.localId.ifBlank { java.util.UUID.randomUUID().toString() })) }
+                    parsed.forEach { s ->
+                        val old = existing[s.url]
+                        store.saveSource(
+                            if (old == null) s.copy(localId = s.localId.ifBlank { java.util.UUID.randomUUID().toString() })
+                            else s.copy(
+                                localId = old.localId, addedAt = old.addedAt, health = old.health,
+                                lastCheckAt = old.lastCheckAt, failCount = old.failCount, note = old.note
+                            )
+                        )
+                    }
                     total += parsed.size
                 }
                 store.saveSubscription(sub.copy(lastFetch = System.currentTimeMillis(), count = parsed.size))
@@ -976,17 +1104,22 @@ class AppState(val store: Store) {
     }
 
     fun resolveConflict(id: String, keepRemote: Boolean) {
-        val c = conflicts.firstOrNull { it.id == id } ?: return
-        if (keepRemote) {
-            scope.launch {
-                val raw = Sync.webdavGet(settings)
-                if (raw != null) Sync.mergeDetailed(store, raw)
-                withContext(Dispatchers.Main) { reload() }
+        if (!keepRemote) {
+            store.deleteConflict(id)
+            refreshLibraryData()
+            toast("已保留本地")
+            return
+        }
+        // 之前先删冲突再异步合并，界面提示"已采用远端"时其实还没合完
+        scope.launch {
+            val raw = Sync.webdavGet(settings)
+            val merged = raw?.let { runCatching { Sync.mergeDetailed(store, it) }.getOrNull() }
+            if (merged != null) runCatching { store.deleteConflict(id) }
+            withContext(Dispatchers.Main) {
+                reload(); refreshLibraryData()
+                toast(if (merged == null) "拉取远端失败，已保留本地" else "已采用远端：合并 ${merged.applied} 条")
             }
         }
-        store.deleteConflict(id)
-        refreshLibraryData()
-        toast(if (keepRemote) "已采用远端" else "已保留本地")
     }
 
     // ---------------- 备份 / 离线包 / 更新（#06 #28 #30） ----------------
@@ -1044,14 +1177,14 @@ class AppState(val store: Store) {
         sleepRemain = 0
     }
 
-    fun tickSleep() {
-        if (sleepRemain > 0) sleepRemain = sleepTimer.remainMinutes
-    }
-
     fun shutdown() {
         autoSync?.stop()
         sleepTimer.cancel()
         stopTts()
+        // 先把未落库的设置写完、停掉所有后台任务，再关连接，避免"写已关闭的库"
+        runCatching { flushSettings() }
+        scope.cancel()
+        Sync.stopLanServer()
         store.close()
     }
 }

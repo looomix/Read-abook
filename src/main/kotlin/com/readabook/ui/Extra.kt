@@ -176,6 +176,7 @@ fun ToolsScreen(state: AppState) {
     var result by remember { mutableStateOf("") }
     var htmlSample by remember { mutableStateOf("") }
     var selectedSource by remember { mutableStateOf(0) }
+    var crossQ by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 32.dp)
         .verticalScroll(rememberScrollState())) {
         PageHeader("TOOLBOX", "文本工具", "本地清洗、格式转换、源修复与数据维护") {
@@ -229,6 +230,31 @@ fun ToolsScreen(state: AppState) {
             Button(onClick = {
                 state.sources.getOrNull(selectedSource)?.let { state.repairSource(it, htmlSample) }
             }, shape = RoundedCornerShape(9.dp)) { Text("修复选中书源") }
+        }
+        Spacer(Modifier.height(14.dp))
+
+        Panel(Modifier.fillMaxWidth()) {
+            Text("跨书问答", style = MaterialTheme.typography.titleMedium)
+            Text("在书架里的多本书之间找线索（只检索各书已读进度，不越界剧透）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(value = crossQ, onValueChange = { crossQ = it },
+                modifier = Modifier.fillMaxWidth().height(80.dp),
+                placeholder = { Text("例如：这几本书里的主角都提到过哪件信物？") },
+                shape = RoundedCornerShape(10.dp))
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { state.askCrossBooks(crossQ) }, enabled = !state.aiBusy,
+                    shape = RoundedCornerShape(9.dp)) { Text(if (state.aiBusy) "检索中…" else "跨书提问") }
+                Spacer(Modifier.width(12.dp))
+                Text("覆盖前 ${minOf(state.books.size, 6)} 本", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f))
+            }
+            if (state.aiAnswer.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(state.aiAnswer.take(1500), style = MaterialTheme.typography.bodySmall)
+            }
         }
         Spacer(Modifier.height(14.dp))
 

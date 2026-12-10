@@ -25,9 +25,13 @@ fun main(args: Array<String>) {
             println("文件不存在：${f.absolutePath}")
             return
         }
-        val imported = runCatching { com.readabook.format.Importer.import(store, f) }.getOrNull()
-        val book = imported?.book ?: com.readabook.library.Library.importTxt(store, f)
-        println("已导入：${book.title}（${book.format}），${store.chapters(book.id).size} 章")
+        val imported = runCatching { com.readabook.format.Importer.import(store, f).book }.getOrNull()
+            ?: runCatching { com.readabook.library.Library.importTxt(store, f) }.getOrNull()
+        if (imported == null) {
+            println("导入失败：${f.absolutePath}")
+        } else {
+            println("已导入：${imported.title}（${imported.format}），${store.chapters(imported.id).size} 章")
+        }
         store.close()
         return
     }
@@ -42,9 +46,10 @@ fun main(args: Array<String>) {
     application {
         Window(
             onCloseRequest = {
-                state.flushSession()
-                state.shutdown()
-                Sync.stopLanServer()
+                // 关窗时必须保证真的能退出：任何清理抛异常都不能把窗口留在"点了没反应"的状态
+                runCatching { state.flushSession() }
+                runCatching { state.shutdown() }
+                runCatching { Sync.stopLanServer() }
                 exitApplication()
             },
             title = "Read abook",

@@ -181,6 +181,11 @@ object Sync {
         }.getOrNull()
     }
 
+    /** 统一的 HTTP 客户端：没有超时的请求在 WebDAV 掉线时会永久挂住调用线程。 */
+    private val http: HttpClient = HttpClient.newBuilder()
+        .connectTimeout(java.time.Duration.ofSeconds(10))
+        .build()
+
     suspend fun webdavPut(settings: Settings, data: String, name: String = "readabook.json"): Boolean =
         withContext(Dispatchers.IO) {
             if (settings.webdavUrl.isBlank()) return@withContext false
@@ -188,13 +193,13 @@ object Sync {
             val payload = if (settings.syncEncryptPass.isNotBlank() && settings.syncEncryptPass.length >= 8)
                 encrypt(data, settings.syncEncryptPass) else data
             runCatching {
-                val client = HttpClient.newHttpClient()
                 val req = HttpRequest.newBuilder(URI(url))
+                    .timeout(java.time.Duration.ofSeconds(60))
                     .header("Authorization", basic(settings.webdavUser, settings.webdavPass))
                     .header("Content-Type", "application/json; charset=utf-8")
                     .PUT(HttpRequest.BodyPublishers.ofString(payload))
                     .build()
-                client.send(req, HttpResponse.BodyHandlers.ofString()).statusCode() in 200..299
+                http.send(req, HttpResponse.BodyHandlers.ofString()).statusCode() in 200..299
             }.getOrDefault(false)
         }
 
@@ -203,11 +208,11 @@ object Sync {
             if (settings.webdavUrl.isBlank()) return@withContext null
             val url = settings.webdavUrl.trimEnd('/') + "/" + name
             runCatching {
-                val client = HttpClient.newHttpClient()
                 val req = HttpRequest.newBuilder(URI(url))
+                    .timeout(java.time.Duration.ofSeconds(45))
                     .header("Authorization", basic(settings.webdavUser, settings.webdavPass))
                     .GET().build()
-                val resp = client.send(req, HttpResponse.BodyHandlers.ofString())
+                val resp = http.send(req, HttpResponse.BodyHandlers.ofString())
                 if (resp.statusCode() !in 200..299) return@withContext null
                 val body = resp.body()
                 if (body.startsWith(ENC_PREFIX)) {
@@ -234,8 +239,14 @@ object Sync {
         val s = HttpServer.create(InetSocketAddress(port), 0)
 
         /** 所有数据端点都要配对码；否则同一 Wi-Fi 下任何人都能把你的书架拖走。 */
-        fun authorized(ex: HttpExchange): Boolean =
-            ex.requestHeaders.getFirst("X-Pair-Code") == pairCode
+        fun authorized(ex: HttpExchange): Boolean {
+            val header = ex.requestHeaders.getFirst("X-Pair-Code")
+            if (!header.isNullOrBlank() && header == pairCode) return true
+            // 浏览器/OPDS 客户端无法自定义请求头，允许用 ?code= 传同一个配对码
+            val query = ex.requestURI.query.orEmpty()
+            val code = query.split('&').firstOrNull { it.startsWith("code=") }?.substringAfter("code=")
+            return !code.isNullOrBlank() && java.net.URLDecoder.decode(code, "UTF-8") == pairCode
+        }
 
         fun reply(ex: HttpExchange, code: Int, json: String) {
             val body = json.toByteArray()
@@ -247,22 +258,29 @@ object Sync {
         s.createContext("/info") { ex ->
             reply(ex, 200, """{"app":"Read abook","device":"$deviceId","port":$port}""")
         }
-        // OPDS 目录：外部阅读器可直接订阅（#28）
+        // OPDS 目录：外部阅读器可直接订阅（#28），但必须带配对码
         s.createContext("/opds") { ex ->
+            if (!authorized(ex)) { reply(ex, 401, """{"error":"pair code required"}"""); return@createContext }
             val host = ex.requestHeaders.getFirst("Host")?.substringBefore(':')
                 ?: Pairing.localIps().firstOrNull() ?: "localhost"
-            reply(ex, 200, Opds.feed(store, host, port))
+            ex.responseHeaders.add("Content-Type", "application/atom+xml; charset=utf-8")
+            val body = Opds.feed(store, host, port, pairCode).toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
         }
         s.createContext("/book/") { ex ->
+            if (!authorized(ex)) { reply(ex, 401, """{"error":"pair code required"}"""); return@createContext }
             val id = ex.requestURI.path.removePrefix("/book/")
-            val body = if (store.findBook(id) != null) Opds.bookText(store, id) else "not found"
+            val found = store.findBook(id) != null
+            val body = if (found) Opds.bookText(store, id) else "not found"
             ex.responseHeaders.add("Content-Type", "text/plain; charset=utf-8")
             val bytes = body.toByteArray()
-            ex.sendResponseHeaders(if (store.findBook(id) != null) 200 else 404, bytes.size.toLong())
+            ex.sendResponseHeaders(if (found) 200 else 404, bytes.size.toLong())
             ex.responseBody.use { it.write(bytes) }
         }
         // KOSync 风格进度接口（简化版）：按 bookId 读写 Progress（#28）
         s.createContext("/kosync/progress") { ex ->
+            if (!authorized(ex)) { reply(ex, 401, """{"error":"pair code required"}"""); return@createContext }
             val id = ex.requestURI.query?.substringAfter("bookId=", "")?.substringBefore('&').orEmpty()
             if (id.isBlank()) { reply(ex, 400, """{"error":"bookId required"}"""); return@createContext }
             when (ex.requestMethod.uppercase()) {
@@ -328,12 +346,12 @@ object Sync {
             val body = if (delta.changes.isEmpty()) export(store, deviceId).toByteArray()
             else AppJson.encodeToString(DeltaBundle.serializer(), delta).toByteArray()
             runCatching {
-                val client = HttpClient.newHttpClient()
                 val req = HttpRequest.newBuilder(URI("http://$host:$port/push"))
+                    .timeout(java.time.Duration.ofSeconds(45))
                     .header("Content-Type", "application/json")
                     .header("X-Pair-Code", code)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build()
-                val code2 = client.send(req, HttpResponse.BodyHandlers.ofString()).statusCode()
+                val code2 = http.send(req, HttpResponse.BodyHandlers.ofString()).statusCode()
                 if (code2 in 200..299) { store.putState("rev:push", delta.toRev.toString()); true } else false
             }.getOrDefault(false)
         }
