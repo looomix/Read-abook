@@ -81,8 +81,20 @@ $env:_JAVA_OPTIONS="-Duser.home=D:\tmp\testhome"
 
 清理：删除 6 处无调用代码（`Secrets.mask`、`Backup.restorePreview`、`Audio.tempo`、`Tts.isPlaying`、`AppState.tickSleep`、`Theme.SectionLabel`），并同步去掉 README 中对应的不实描述。
 
+## 产物构建与验证
+
+| 产物 | 结果 | 备注 |
+|---|---|---|
+| Windows MSI `Readabook-1.0.0.msi` | `./gradlew packageMsi` 成功（jpackage + WiX 3.14） | 115 MB，jpackage 标准安装包 |
+| Windows 便携包 `Read-abook-1.0.0-portable-win-x64.zip` | `createDistributable` 产物打包 | 114.6 MB，SHA-256 `EA1B667E…0BDC00` |
+| Android `Read-abook-1.0.0-debug.apk` | `assembleDebug` 成功 | 16 MB，包名 `com.readabook.readabook`，minSdk 24 / targetSdk 34，debug 签名，`apksigner verify` 通过 |
+
+Android 端除构建外还跑了引擎单测：`./gradlew testDebugUnitTest` → 3 例通过（书源解析兼容数组与包装对象、搜索解析、详情 → 目录 → 正文链路）。
+
+构建环境补充：Android SDK 安装在 `C:\Android\sdk`（cmdline-tools + platform-tools + `platforms;android-34` + `build-tools;34.0.0`），`android/local.properties` 只写 `sdk.dir`，不入库。Android 工程原先缺少 `gradle-wrapper.jar`（被 `.gitignore` 的 `*.jar` 规则吃掉），已补回并加例外规则，否则他人克隆后 `gradlew` 直接报 `ClassNotFoundException`。
+
 ## 已知限制
 
-- **Android 端未在本轮编译**：本机无 Android SDK（`%LOCALAPPDATA%\Android\Sdk` 不存在），Android 源码未改动，保持仓库原状。
-- **MSI 未打包**：jpackage 生成 MSI 需要 WiX Toolset，本机未安装；可运行目录（`createDistributable`）已产出并冒烟通过。
+- MSI 仅做构建与目录启动冒烟，未在干净机器上走完整安装/卸载流程。
+- Android 为 debug 签名，适合自测与侧载；正式分发需配置 keystore 后 `assembleRelease`。
 - 局域网同步与 OPDS 为明文 HTTP，仅应在可信网络开启；凭据虽以 AES-GCM 加密，但密钥与密文同目录，不能抵御对本机数据目录有完全读取权限的攻击者。

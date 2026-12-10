@@ -76,7 +76,7 @@ set RAB_LIVE_LIMIT=20
 
 Windows 便携包：用 JDK 21 执行 `scripts/build-windows.ps1 -JdkHome <JDK路径> -JreHome <JRE路径>`，脚本用 jpackage 生成带 `Readabook.exe` 的应用目录（内置运行时，免安装）。
 
-Android：工程源码在 `android/`。先在 `android/local.properties` 写入 `sdk.dir`，然后：
+Android：工程源码在 `android/`（Gradle wrapper 已随仓库提供，无需本机另装 Gradle）。先在 `android/local.properties` 写入 `sdk.dir`，需要 `platforms;android-34` 与 `build-tools;34.0.0`，然后：
 
 ```bash
 cd android
@@ -97,6 +97,8 @@ cd android
 `./gradlew test --no-build-cache --rerun-tasks` → **7 个测试类、42 个用例、0 失败**（其中真实书源联调与单源排障两个用例默认跳过，需显式设置环境变量）。规则引擎另有 8 个离线固定样本用例，覆盖 JSONPath、嵌套 CSS、属性取值、`@js:`、`||` 分支、`<css>` 标签、`!0` 排除与死循环保护。
 
 真实书源联调抽取了 65 个公开 Legado 书源样本，只有 1 个（阅友小说）能完成搜索 → 详情 → 目录 → 正文全链路；其余为站点关停、Cloudflare 挑战页或依赖完整 Legado JS 桥（`source.loginUrl`、`{{eval()}}`、`java.connect`、`source.getVariable`、webView 等），本项目的轻量规则引擎按设计不实现。详细记录见 [`QA.md`](QA.md)。
+
+本轮同时在本机重新构建了三个产物：Windows MSI 与便携包由同一应用目录产出，该目录已通过启动与命令行导入冒烟；Android 端用 SDK 34 构建出 `com.readabook.readabook` 1.0.0（minSdk 24，debug 签名，可直接安装测试），Android 引擎单测 3 例通过。
 
 ## 目录
 
