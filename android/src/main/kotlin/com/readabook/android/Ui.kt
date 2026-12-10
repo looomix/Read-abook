@@ -281,7 +281,7 @@ private fun Preferences(ui: AppUi) {
             Text("字号 ${ui.settings.fontSize.toInt()}", fontSize = 13.sp)
             Slider(value = ui.settings.fontSize, onValueChange = { v -> ui.saveSettings { it.copy(fontSize = v) } },
                 valueRange = 14f..28f)
-            Text("行距 ${String.format("%.2f", ui.settings.lineHeight)}", fontSize = 13.sp)
+            Text("行距 ${String.format(java.util.Locale.US, "%.2f", ui.settings.lineHeight)}", fontSize = 13.sp)
             Slider(value = ui.settings.lineHeight, onValueChange = { v -> ui.saveSettings { it.copy(lineHeight = v) } },
                 valueRange = 1.3f..2.4f)
             Text("外观", fontSize = 13.sp)
@@ -296,7 +296,7 @@ private fun Preferences(ui: AppUi) {
         }
         Spacer(Modifier.height(12.dp))
         SectionCard("朗读") {
-            Text("语速 ${String.format("%.2f", ui.settings.ttsRate)}", fontSize = 13.sp)
+            Text("语速 ${String.format(java.util.Locale.US, "%.2f", ui.settings.ttsRate)}", fontSize = 13.sp)
             Slider(value = ui.settings.ttsRate, onValueChange = { v -> ui.saveSettings { it.copy(ttsRate = v) } },
                 valueRange = 0.6f..1.6f)
             Text("使用系统 TTS，可离线；朗读时正文按段落高亮。", fontSize = 12.sp,

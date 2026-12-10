@@ -31,7 +31,7 @@ ab44d9706170241af505bc525f57c3ed4f7e2ebb8e94dd6ca1e6b0180ed2dc2a  Readabook-1.0.
 | Windows 10/11 x64 | MSI 安装包 + 便携包（`Readabook.exe` + 内置运行时） | 支持 |
 | macOS（Intel / Apple Silicon） | DMG（需 macOS 本机打包） | 构建配置已就绪 |
 | Linux x64 | DEB / jpackage 可运行目录 | 支持 |
-| Android 8.0+（minSdk 24） | `read-abook-1.0.0.apk`（已签名，可直接安装） | 支持 |
+| Android 8.0+（minSdk 26） | `read-abook-1.0.0.apk`（已签名，可直接安装） | 支持 |
 
 桌面端与 Android 端共用同一套书源规则引擎（`model` / `rule`），网络、存储、语音按平台各自实现。Web、iOS 与鸿蒙端尚未提供原生构建。
 

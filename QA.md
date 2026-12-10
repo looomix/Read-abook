@@ -87,9 +87,11 @@ $env:_JAVA_OPTIONS="-Duser.home=D:\tmp\testhome"
 |---|---|---|
 | Windows MSI `Readabook-1.0.0.msi` | `./gradlew packageMsi` 成功（jpackage + WiX 3.14） | 115 MB，jpackage 标准安装包 |
 | Windows 便携包 `Read-abook-1.0.0-portable-win-x64.zip` | `createDistributable` 产物打包 | 114.6 MB，SHA-256 `EA1B667E…0BDC00` |
-| Android `Read-abook-1.0.0-debug.apk` | `assembleDebug` 成功 | 16 MB，包名 `com.readabook.readabook`，minSdk 24 / targetSdk 34，debug 签名，`apksigner verify` 通过 |
+| Android `Read-abook-1.0.0-debug.apk` | `assembleDebug` 成功 | 16.1 MB，包名 `com.readabook.readabook`，minSdk 26 / targetSdk 34，debug 签名，`apksigner verify` 通过 |
 
 Android 端除构建外还跑了引擎单测：`./gradlew testDebugUnitTest` → 3 例通过（书源解析兼容数组与包装对象、搜索解析、详情 → 目录 → 正文链路）。
+
+`./gradlew lintDebug` → **0 errors / 25 warnings**（警告均为依赖版本可升级、启动图标的图形提示等非阻塞项）。初版 lint 暴露过一个真问题：`minSdk` 原为 24，但规则引擎用到 `java.util.Base64` 与 `java.time`（API 26 才有），装到 Android 7.x 会 `NoClassDefFoundError`，已把 minSdk 对齐到 26（与 README 的 8.0+ 一致）。
 
 构建环境补充：Android SDK 安装在 `C:\Android\sdk`（cmdline-tools + platform-tools + `platforms;android-34` + `build-tools;34.0.0`），`android/local.properties` 只写 `sdk.dir`，不入库。Android 工程原先缺少 `gradle-wrapper.jar`（被 `.gitignore` 的 `*.jar` 规则吃掉），已补回并加例外规则，否则他人克隆后 `gradlew` 直接报 `ClassNotFoundException`。
 
