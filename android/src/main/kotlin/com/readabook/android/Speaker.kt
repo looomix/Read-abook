@@ -22,6 +22,8 @@ class Speaker(
     private var paragraphs: List<String> = emptyList()
     private var cursor = 0
     private var rate = 1f
+    /** 首次点击朗读时引擎可能还没初始化完，先记下请求，就绪后再播，避免"点了没反应" */
+    private var pending: List<String>? = null
 
     init {
         tts = TextToSpeech(context) { status ->
@@ -44,6 +46,10 @@ class Speaker(
                         onError("朗读被系统中断")
                     }
                 })
+                pending?.let { list ->
+                    pending = null
+                    speak(list, 0, rate)
+                }
             }
         }
     }
@@ -51,11 +57,14 @@ class Speaker(
     fun isReady(): Boolean = ready
 
     fun speak(list: List<String>, from: Int = 0, speed: Float = 1f) {
-        if (!ready) { onError("系统朗读尚未就绪"); return }
         paragraphs = list.filter { it.isNotBlank() }
-        if (paragraphs.isEmpty()) { onFinished(); return }
-        cursor = from.coerceIn(0, paragraphs.lastIndex)
         rate = speed
+        if (paragraphs.isEmpty()) { onFinished(); return }
+        if (!ready) {
+            pending = paragraphs
+            return
+        }
+        cursor = from.coerceIn(0, paragraphs.lastIndex)
         tts?.setSpeechRate(rate)
         speakAt(cursor)
     }
@@ -71,6 +80,7 @@ class Speaker(
 
     fun stop() {
         tts?.stop()
+        pending = null
         paragraphs = emptyList()
         cursor = 0
     }

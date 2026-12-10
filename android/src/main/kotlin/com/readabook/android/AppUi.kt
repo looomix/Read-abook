@@ -25,8 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.nio.charset.Charset
 import java.util.UUID
 
 enum class Tab { SHELF, SEARCH, SOURCES, SETTINGS }
@@ -137,7 +136,10 @@ class AppUi(private val context: Context) {
         val src = sources.firstOrNull { it.localId == r.sourceId } ?: return
         busy = true
         scope.launch {
-            val detail = runCatching { Engine.detail(src, r.bookUrl) }.getOrNull()
+            // 详情要发 HTTP 请求，必须离开主线程，否则 Android 会直接抛 NetworkOnMainThreadException
+            val detail = withContext(Dispatchers.IO) {
+                runCatching { Engine.detail(src, r.bookUrl) }.getOrNull()
+            }
             val book = detail ?: Book(
                 id = UUID.nameUUIDFromBytes((src.localId + r.bookUrl).toByteArray()).toString(),
                 title = r.name, author = r.author, cover = r.cover, intro = r.intro,
@@ -156,32 +158,50 @@ class AppUi(private val context: Context) {
     fun importTxt(uri: Uri) {
         busy = true
         scope.launch {
-            val raw = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
-                }.orEmpty()
-            }.getOrDefault("")
-            if (raw.isBlank()) { busy = false; toast("文件读不出来，可能不是 UTF-8 编码"); return@launch }
-            val title = runCatching {
-                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    if (c.moveToFirst()) {
-                        val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (i >= 0) c.getString(i) else null
-                    } else null
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }.getOrNull()
                 }
-            }.getOrNull()?.substringBeforeLast('.') ?: "本地书"
-            val id = UUID.randomUUID().toString()
-            val book = Book(id = id, title = title, author = "本地", kind = BookKind.LOCAL,
-                localPath = uri.toString(), addedAt = System.currentTimeMillis(), lastReadAt = System.currentTimeMillis())
-            val chapters = splitTxt(raw)
-            store.saveBook(book)
-            store.saveChapters(id, chapters.mapIndexed { i, (name, body) ->
-                Chapter(bookId = id, index = i, title = name, url = "local:$i").also { store.putCache(id, i, body) }
-            })
-            reload()
-            busy = false
-            toast("已导入《$title》，${chapters.size} 章")
+                if (bytes == null || bytes.isEmpty()) { toast("文件读不出来"); return@launch }
+                val raw = decodeText(bytes)
+                if (raw.isBlank()) { toast("文件是空的"); return@launch }
+                val title = runCatching {
+                    context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (i >= 0) c.getString(i) else null
+                        } else null
+                    }
+                }.getOrNull()?.substringBeforeLast('.') ?: "本地书"
+                val id = UUID.randomUUID().toString()
+                val book = Book(id = id, title = title, author = "本地", kind = BookKind.LOCAL,
+                    localPath = uri.toString(), addedAt = System.currentTimeMillis(), lastReadAt = System.currentTimeMillis())
+                val chapters = splitTxt(raw)
+                withContext(Dispatchers.IO) {
+                    store.saveBook(book)
+                    store.saveChapters(id, chapters.mapIndexed { i, (name, body) ->
+                        Chapter(bookId = id, index = i, title = name, url = "local:$i").also { store.putCache(id, i, body) }
+                    })
+                }
+                reload()
+                toast("已导入《$title》，${chapters.size} 章")
+            } catch (e: Exception) {
+                toast("导入失败：${e.message ?: "未知错误"}")
+            } finally {
+                busy = false
+            }
         }
+    }
+
+    /** 中文 TXT 常见 UTF-8/GBK 混用：按替换字符比例挑一个解码结果。 */
+    private fun decodeText(bytes: ByteArray): String {
+        for (cs in listOf(Charsets.UTF_8, Charset.forName("GB18030"), Charset.forName("Big5"))) {
+            val decoded = runCatching { String(bytes, cs) }.getOrNull() ?: continue
+            if (decoded.count { it == '\uFFFD' } * 20 < decoded.length.coerceAtLeast(1)) return decoded
+        }
+        return String(bytes, Charsets.UTF_8)
     }
 
     private fun splitTxt(raw: String): List<Pair<String, String>> {
@@ -207,20 +227,36 @@ class AppUi(private val context: Context) {
         readerOpen = true
         loadingText = true
         scope.launch {
-            var chs = store.chapters(book.id)
-            val src = sources.firstOrNull { it.localId == book.sourceId }
-            if (chs.isEmpty() && src != null) {
-                chs = runCatching { Engine.chapters(src, book) }.getOrDefault(emptyList())
-                if (chs.isNotEmpty()) store.saveChapters(book.id, chs)
+            try {
+                var chs = withContext(Dispatchers.IO) { store.chapters(book.id) }
+                val src = sources.firstOrNull { it.localId == book.sourceId }
+                if (chs.isEmpty() && src != null) {
+                    chs = withContext(Dispatchers.IO) {
+                        runCatching { Engine.chapters(src, book) }.getOrDefault(emptyList())
+                    }
+                    if (chs.isNotEmpty()) withContext(Dispatchers.IO) { store.saveChapters(book.id, chs) }
+                }
+                chapters = chs
+                if (chs.isEmpty()) {
+                    text = "（没有目录：书源可能已失效，或这本书需要重新添加）"
+                    toast("目录为空")
+                } else {
+                    val p = withContext(Dispatchers.IO) { store.progress(book.id) }
+                    val idx = (p?.chapterIndex ?: 0).coerceIn(0, chs.size - 1)
+                    chapterIndex = idx
+                    text = withContext(Dispatchers.IO) { loadText(idx) }
+                    withContext(Dispatchers.IO) {
+                        store.saveBook(book.copy(lastReadAt = System.currentTimeMillis()))
+                        store.saveProgress(Progress(book.id, idx, percent = pct(idx), deviceId = "android", updatedAt = System.currentTimeMillis()))
+                    }
+                }
+            } catch (e: Exception) {
+                text = ""
+                toast("打开失败：${e.message ?: "未知错误"}")
+            } finally {
+                // 之前没有 finally：中途抛异常会让"正在加载"永远转圈，看着像卡死
+                loadingText = false
             }
-            chapters = chs
-            val p = store.progress(book.id)
-            val idx = (p?.chapterIndex ?: 0).coerceIn(0, (chs.size - 1).coerceAtLeast(0))
-            chapterIndex = idx
-            text = withContext(Dispatchers.IO) { loadText(idx) }
-            loadingText = false
-            store.saveBook(book.copy(lastReadAt = System.currentTimeMillis()))
-            store.saveProgress(Progress(book.id, idx, percent = pct(idx), deviceId = "android", updatedAt = System.currentTimeMillis()))
         }
     }
 
@@ -244,12 +280,19 @@ class AppUi(private val context: Context) {
         chapterIndex = idx
         loadingText = true
         scope.launch {
-            val t = loadText(idx)
-            text = t
-            loadingText = false
-            current?.let {
-                store.saveProgress(Progress(it.id, idx, percent = pct(idx), deviceId = "android",
-                    updatedAt = System.currentTimeMillis()))
+            try {
+                // 取正文是网络请求，之前直接在 Main 上跑，切章会触发 NetworkOnMainThreadException
+                text = withContext(Dispatchers.IO) { loadText(idx) }
+                current?.let {
+                    withContext(Dispatchers.IO) {
+                        store.saveProgress(Progress(it.id, idx, percent = pct(idx), deviceId = "android",
+                            updatedAt = System.currentTimeMillis()))
+                    }
+                }
+            } catch (e: Exception) {
+                text = "（本章加载失败：${e.message ?: "未知错误"}）"
+            } finally {
+                loadingText = false
             }
         }
     }
