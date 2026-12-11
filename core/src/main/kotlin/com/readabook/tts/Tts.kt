@@ -279,6 +279,18 @@ class Narrator {
 
     fun resume() { clip?.start() }
 
+    /** #43 渐弱：gain 0..1 映射到分贝，供定时结束前淡出。 */
+    fun setVolume(gain: Float) {
+        val c = clip ?: return
+        runCatching {
+            val ctrl = c.getControl(javax.sound.sampled.FloatControl.Type.MASTER_GAIN)
+                    as javax.sound.sampled.FloatControl
+            val db = if (gain <= 0.0001f) ctrl.minimum
+                     else (20f * kotlin.math.log10(gain)).coerceIn(ctrl.minimum, ctrl.maximum)
+            ctrl.value = db
+        }
+    }
+
     fun stop() {
         clip?.let { runCatching { it.stop(); it.close() } }
         clip = null

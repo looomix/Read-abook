@@ -199,6 +199,15 @@ private fun ReadingSettings(state: AppState) {
             Labeled("粘性章标题", "滚动时保留章节名") { SoftSwitch(s.stickyTitle) { enabled -> state.saveSettings { it.copy(stickyTitle = enabled) } } }
             Labeled("卷分组折叠", "目录中按卷折叠") { SoftSwitch(s.volumeFold) { enabled -> state.saveSettings { it.copy(volumeFold = enabled) } } }
             Labeled("隐私模式", "模糊正文，防旁人窥视") { SoftSwitch(s.privacyMode) { enabled -> state.saveSettings { it.copy(privacyMode = enabled) } } }
+            Labeled("自动日夜", "18:00–06:00 自动切夜间") { SoftSwitch(s.autoTheme) { state.toggleAutoTheme(it) } }
+            Labeled("中文竖排", "右起竖排，适合古典文学（对 EPUB 富文本生效）") { SoftSwitch(s.verticalLayout) { enabled -> state.saveSettings { it.copy(verticalLayout = enabled) } } }
+            Labeled("自动翻页", "按速度滚动，章末自动续下一章") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SoftSwitch(s.autoScrollSpeed > 0f) { on -> state.saveSettings { it.copy(autoScrollSpeed = if (on) 3f else 0f) } }
+                    Spacer(Modifier.width(10.dp))
+                    Text("${s.autoScrollSpeed.toInt()} 字/秒", style = MaterialTheme.typography.labelSmall)
+                }
+            }
             Labeled("快捷键", "JSON 覆盖默认键位") {
                 OutlinedTextField(value = s.keyBindings, onValueChange = { v -> state.saveSettings { it.copy(keyBindings = v) } },
                     modifier = Modifier.fillMaxWidth().height(70.dp), shape = RoundedCornerShape(9.dp))
@@ -209,6 +218,23 @@ private fun ReadingSettings(state: AppState) {
             Labeled("替换规则", "每行：正则 => 新文本") {
                 OutlinedTextField(value = s.replaceRules, onValueChange = { v -> state.saveSettings { it.copy(replaceRules = v) } },
                     modifier = Modifier.fillMaxWidth().height(80.dp), shape = RoundedCornerShape(9.dp))
+            }
+            Labeled("全书搜索正则", "开启后书内搜索按正则解释") { SoftSwitch(s.findRegex) { enabled -> state.setFindRegex(enabled) } }
+        }
+        Section("EPUB 样式", "#13 自定义 CSS 覆盖字体/行距/段首（对富文本章节生效）") {
+            Labeled("自定义 CSS") {
+                OutlinedTextField(value = s.customCss, onValueChange = { v -> state.saveSettings { it.copy(customCss = v) } },
+                    modifier = Modifier.fillMaxWidth().height(100.dp), shape = RoundedCornerShape(9.dp),
+                    placeholder = { Text("body{font-size:1.1em;} p{text-indent:2em;}") })
+            }
+        }
+        Section("主题导入导出", "#17 把外观打包分享") {
+            Row {
+                OutlinedButton(onClick = { pickSaveFile("readabook-theme", "json")?.let { state.exportTheme(it) } },
+                    shape = RoundedCornerShape(9.dp)) { Text("导出主题") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = { pickFile()?.let { state.importTheme(it) } },
+                    shape = RoundedCornerShape(9.dp)) { Text("导入主题") }
             }
         }
     }
@@ -231,6 +257,17 @@ private fun AudioSettings(state: AppState) {
                 OutlinedTextField(value = s.ttsVoice, onValueChange = { v -> state.saveSettings { it.copy(ttsVoice = v) } },
                     modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(9.dp))
             }
+            Labeled("常用音色", "#42 试听并收藏") {
+                Column {
+                    com.readabook.tts.Tts.edgeVoices.take(5).forEach { (id, label) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { state.saveSettings { it.copy(ttsVoice = id) } }) { Text("选用") }
+                            TextButton(onClick = { state.previewVoice(id) }) { Text("试听") }
+                        }
+                    }
+                }
+            }
             Labeled("语速", String.format("%.2f 倍", s.ttsRate)) { SettingSlider(s.ttsRate, 0.6f..1.8f) { v -> state.saveSettings { it.copy(ttsRate = v) } } }
             Labeled("分角色朗读") { SoftSwitch(s.ttsRoleSwitch) { enabled -> state.saveSettings { it.copy(ttsRoleSwitch = enabled) } } }
             Labeled("角色音色", "每行：角色=音色ID") {
@@ -250,6 +287,9 @@ private fun AudioSettings(state: AppState) {
                 }
                 TextButton(onClick = { state.cancelSleep() }) { Text("取消") }
             }
+            Spacer(Modifier.height(6.dp))
+            Labeled("结束前渐弱", "#43 定时到点前 8 秒音量渐降") { SoftSwitch(s.sleepFadeOut) { on -> state.saveSettings { it.copy(sleepFadeOut = on) } } }
+            Labeled("跨章连续朗读", "#41 读完自动续下一章") { SoftSwitch(s.ttsContinueChapters) { on -> state.saveSettings { it.copy(ttsContinueChapters = on) } } }
         }
         Section("导出音频", "逐段合成后打包为 zip") {
             state.currentBook?.let { book ->
@@ -271,18 +311,45 @@ private fun AiSettings(state: AppState) {
     val s = state.settings
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Section("模型接口", "OpenAI 兼容；本地 Ollama 也可留空 Key") {
+            var pMenu by remember { mutableStateOf(false) }
+            Labeled("供应商预设", "一键填好地址与模型，再填密钥") {
+                Box {
+                    OutlinedButton(onClick = { pMenu = true }, shape = RoundedCornerShape(9.dp)) {
+                        Text(com.readabook.extras.Extras.provider(s.aiProviderPreset).label)
+                    }
+                    DropdownMenu(pMenu, onDismissRequest = { pMenu = false }) {
+                        com.readabook.extras.Extras.PROVIDERS.forEach { p ->
+                            DropdownMenuItem(text = { Text(p.label) }, onClick = {
+                                state.applyProvider(p.key); pMenu = false
+                            })
+                        }
+                    }
+                }
+            }
             Labeled("接口地址") { Field(s.aiBaseUrl, "http://127.0.0.1:11434/v1") { v -> state.saveSettings { it.copy(aiBaseUrl = v) } } }
             Labeled("API Key", "静态加密保存，不明文落库") {
                 SecretField(s.aiApiKey, "sk-… / ollama") { v -> state.saveSettings { it.copy(aiApiKey = v) } }
             }
             Labeled("对话模型") { Field(s.aiModel, "gpt-4o-mini / qwen2.5") { v -> state.saveSettings { it.copy(aiModel = v) } } }
-            Labeled("向量模型") { Field(s.aiEmbedModel, "text-embedding-3-small") { v -> state.saveSettings { it.copy(aiEmbedModel = v) } } }
+            Labeled("向量模型", "留空用默认 embedding 模型") { Field(s.aiEmbedModel, "text-embedding-3-small") { v -> state.saveSettings { it.copy(aiEmbedModel = v) } } }
+            Labeled("嵌入端点", "#26 独立 embedding 服务；留空回落生成端点或本地 n-gram") {
+                Field(s.embedBaseUrl, "http://127.0.0.1:11434/v1") { v -> state.saveSettings { it.copy(embedBaseUrl = v) } }
+            }
+            Labeled("嵌入密钥", "独立端点需要时填写") {
+                SecretField(s.embedApiKey, "sk-…") { v -> state.saveSettings { it.copy(embedApiKey = v) } }
+            }
             Labeled("本地嵌入", "无 Key 也能检索，零外传") { SoftSwitch(s.localEmbedding) { enabled -> state.saveSettings { it.copy(localEmbedding = enabled) } } }
+            Labeled("防剧透：仅索引已读", "关闭则全书可检索（可能剧透）") {
+                SoftSwitch(!s.indexFullBook) { on -> state.saveSettings { it.copy(indexFullBook = !on) } }
+            }
         }
         Section("伴读提示词", "防剧透约束始终生效") {
             OutlinedTextField(value = s.aiPersona, onValueChange = { v -> state.saveSettings { it.copy(aiPersona = v) } },
                 modifier = Modifier.fillMaxWidth().height(100.dp), shape = RoundedCornerShape(9.dp))
             Labeled("引用严格校验") { SoftSwitch(s.citationStrict) { enabled -> state.saveSettings { it.copy(citationStrict = enabled) } } }
+            Labeled("笔记标签", "#34 逗号分隔；导出 Anki/Obsidian 时作为标签") {
+                Field(s.noteTags, "阅读,写作") { v -> state.saveSettings { it.copy(noteTags = v) } }
+            }
         }
         Section("技能模板", "自定义提示词，一键切换") {
             state.skills.forEach { skill ->
@@ -316,6 +383,28 @@ private fun SyncSettings(state: AppState, lanHost: String, setHost: (String) -> 
     var subUrl by remember { mutableStateOf("") }
     var subName by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Section("搜索与一键换源", "渐进展示：书源逐个返回即刷新，不必等最慢的源") {
+            Labeled("渐进式展示", "关闭则等全部书源返回后一次性显示") {
+                SoftSwitch(s.progressiveSearch) { enabled -> state.saveSettings { it.copy(progressiveSearch = enabled) } }
+            }
+            Labeled("搜索并发数", "${s.searchConcurrency} 个书源同时请求") {
+                Slider(
+                    value = s.searchConcurrency.toFloat(),
+                    onValueChange = { v -> state.saveSettings { it.copy(searchConcurrency = v.toInt().coerceIn(1, 32)) } },
+                    valueRange = 1f..32f
+                )
+            }
+            Labeled("单次搜索书源上限", "${s.maxSourcesPerSearch} 个") {
+                Slider(
+                    value = s.maxSourcesPerSearch.toFloat(),
+                    onValueChange = { v -> state.saveSettings { it.copy(maxSourcesPerSearch = v.toInt().coerceIn(1, 200)) } },
+                    valueRange = 5f..200f
+                )
+            }
+            Text("一键换源：阅读页顶部「换源」按钮，按书名在其他书源查找并保留阅读进度。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+        }
         Section("WebDAV", "跨网络接力；备份内容可选择加密") {
             Labeled("地址") { Field(s.webdavUrl, "https://dav.example.com") { v -> state.saveSettings { it.copy(webdavUrl = v) } } }
             Labeled("账号") { Field(s.webdavUser, "user") { v -> state.saveSettings { it.copy(webdavUser = v) } } }
@@ -323,6 +412,7 @@ private fun SyncSettings(state: AppState, lanHost: String, setHost: (String) -> 
             Labeled("备份加密口令", "至少 8 位；留空则明文上传") {
                 SecretField(s.syncEncryptPass, "至少 8 位") { v -> state.saveSettings { it.copy(syncEncryptPass = v) } }
             }
+            Labeled("强制 TLS", "#45 开启后拒绝 http 明文同步，保护凭据") { SoftSwitch(s.tlsRequired) { on -> state.saveSettings { it.copy(tlsRequired = on) } } }
             Labeled("自动同步", "每 ${s.autoSyncMinutes} 分钟") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SoftSwitch(s.autoSync) { enabled -> state.saveSettings { it.copy(autoSync = enabled) } }
@@ -337,6 +427,11 @@ private fun SyncSettings(state: AppState, lanHost: String, setHost: (String) -> 
                     Button(onClick = { state.syncPush() }, shape = RoundedCornerShape(9.dp)) { Text("上传") }
                 }
             }
+        }
+        Section("KOSync 兼容", "#48 对接第三方 KOReader 同步服务器（墨水屏用户）") {
+            Labeled("服务器地址") { Field(s.kosyncUrl, "https://kosync.example.com") { v -> state.saveSettings { it.copy(kosyncUrl = v) } } }
+            Labeled("账号") { Field(s.kosyncUser, "user") { v -> state.saveSettings { it.copy(kosyncUser = v) } } }
+            Labeled("密钥") { SecretField(s.kosyncPass, "password") { v -> state.saveSettings { it.copy(kosyncPass = v) } } }
         }
         Section("局域网接力", "同一 Wi-Fi 下输入对方地址与配对码") {
             Labeled("对端") {

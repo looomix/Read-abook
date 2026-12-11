@@ -75,7 +75,11 @@ object Audio {
 }
 
 /** 定时停止：到点后调用 onStop，用户可随时取消。 */
-class SleepTimer(private val scope: CoroutineScope, private val onStop: () -> Unit) {
+class SleepTimer(
+    private val scope: CoroutineScope,
+    private val onStop: () -> Unit,
+    private val onFade: ((Float) -> Unit)? = null
+) {
     private var job: Job? = null
     var remainMinutes: Int = 0
         private set
@@ -86,10 +90,15 @@ class SleepTimer(private val scope: CoroutineScope, private val onStop: () -> Un
         remainMinutes = minutes
         job = scope.launch {
             var left = minutes * 60
+            val fadeSecs = if (onFade != null) 8 else 0
             while (isActive && left > 0) {
                 delay(1000)
                 left--
                 remainMinutes = (left + 59) / 60
+                // #43：最后 8 秒渐弱
+                if (fadeSecs > 0 && left in 1..fadeSecs) {
+                    onFade?.invoke(left.toFloat() / fadeSecs)
+                }
             }
             if (isActive) {
                 onStop()

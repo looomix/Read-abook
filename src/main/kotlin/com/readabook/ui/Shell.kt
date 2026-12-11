@@ -67,6 +67,7 @@ fun AppRoot(state: AppState) {
             }
             ImportDialog(state)
             DebugDialog(state)
+            OnboardingDialog(state)
             state.message?.let { msg ->
                 Surface(
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp),
@@ -213,13 +214,31 @@ private fun ShelfScreen(state: AppState) {
                 Text("导入书籍")
             }
             Spacer(Modifier.width(10.dp))
+            OutlinedButton(onClick = { state.checkNewChapters() }, shape = RoundedCornerShape(10.dp)) {
+                Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("检查更新")
+            }
+            Spacer(Modifier.width(10.dp))
             Button(onClick = { state.screen = Screen.SEARCH }, shape = RoundedCornerShape(10.dp)) {
                 Icon(Icons.Outlined.Search, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(I18n.t("shelf.find"))
             }
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(12.dp))
+        if (state.newChapterNotices.isNotEmpty()) {
+            Surface(shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("有 ${state.newChapterNotices.size} 本书更新了：", style = MaterialTheme.typography.labelLarge)
+                    state.newChapterNotices.take(5).forEach { Text("· $it", style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        Spacer(Modifier.height(6.dp))
         Text("支持 ${com.readabook.format.Importer.describe()} · 本地导入，内容不上传",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f))
@@ -387,10 +406,26 @@ private fun SearchScreen(state: AppState) {
         Spacer(Modifier.height(20.dp))
 
         when {
+            // 渐进式搜索：检索中若有结果就先展示，顶部显示"已从 N/M 个书源收集到 M 条"
+            state.searching && state.results.isNotEmpty() -> {
+                val pct = if (state.searchSourcesTotal > 0)
+                    state.searchSourcesDone.toFloat() / state.searchSourcesTotal else 0f
+                LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth().height(3.dp))
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "已从 ${state.searchSourcesDone}/${state.searchSourcesTotal} 个书源收集到 ${state.results.size} 条，仍在检索…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(state.results, key = { it.sourceId + it.bookUrl }) { r -> ResultRow(state, r) }
+                }
+            }
             state.searching -> {
                 LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                 Spacer(Modifier.height(24.dp))
-                Text("正在并发检索…", style = MaterialTheme.typography.bodyMedium)
+                Text("正在并发检索 ${state.searchSourcesTotal} 个书源…", style = MaterialTheme.typography.bodyMedium)
             }
             state.results.isEmpty() -> EmptyHint(I18n.t("search.empty.title"), I18n.t("search.empty.body"))
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -723,7 +758,37 @@ fun DebugDialog(state: AppState) {
     )
 }
 
-private fun pickFile(): File? {
+/** 首次启动引导：本软件不内置书源/书籍，先教用户导入，避免开箱一片空白。 */
+@Composable
+fun OnboardingDialog(state: AppState) {
+    if (!state.onboardingOpen) return
+    AlertDialog(
+        onDismissRequest = { state.finishOnboarding() },
+        title = { Text("欢迎使用 Read abook") },
+        text = {
+            Column {
+                Text("这是一款本地优先、无广告的纯净阅读器，首次使用时书源和书架都是空的。",
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                Text("1. 导入书源：左侧「书源」页 → 导入 Legado/阅读 书源 JSON，即可全网搜书。",
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(4.dp))
+                Text("2. 本地书籍：书架页支持导入 TXT / EPUB / PDF / MOBI 等格式，无需书源。",
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(4.dp))
+                Text("3. 阅读体验：支持听书、AI 伴读（需配置模型）、一键换源续读。所有数据只存本机。",
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                Text("提示：书源质量决定搜索效果，建议导入后先在「书源」页试跑排查。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+            }
+        },
+        confirmButton = { TextButton(onClick = { state.finishOnboarding() }) { Text("开始使用") } }
+    )
+}
+
+internal fun pickFile(): File? {
     val chooser = JFileChooser()
     chooser.fileSelectionMode = JFileChooser.FILES_ONLY
     return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null

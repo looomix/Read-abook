@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.mozilla.javascript.Context
+import org.mozilla.javascript.ContextFactory
 import org.mozilla.javascript.Scriptable
 import org.mozilla.javascript.ScriptableObject
 import java.security.MessageDigest
@@ -409,11 +410,25 @@ object Rules {
         fun getElements(rule: String): String = Rules.list(rule, ctx).joinToString(",") { Rules.textOf(it) }
     }
 
+    /** 每次求值最多执行的指令数，防止书源里的死循环 JS 卡死整个 App（阶段一：稳定性） */
+    private const val JS_INSTRUCTION_LIMIT = 500_000
+
+    /** 带指令上限的 ContextFactory：超限直接抛异常，单条规则判失败但主流程继续 */
+    private val safeFactory = object : ContextFactory() {
+        override fun observeInstructionCount(cx: Context?, instructionCount: Int) {
+            if (instructionCount > JS_INSTRUCTION_LIMIT) {
+                throw RuntimeException("JS 指令超限（>$JS_INSTRUCTION_LIMIT），已中断以防卡死")
+            }
+        }
+        override fun hasFeature(cx: Context?, featureIndex: Int): Boolean = true
+    }
+
     private fun runJs(code: String, seed: String, ctx: Ctx): String {
-        val cx = Context.enter()
+        val cx = safeFactory.enterContext()
         try {
             cx.optimizationLevel = -1
             cx.languageVersion = Context.VERSION_ES6
+            cx.instructionObserverThreshold = 10_000
             val scope = cx.initStandardObjects()
             ScriptableObject.putProperty(scope, "result", Context.javaToJS(seed, scope))
             ScriptableObject.putProperty(scope, "baseUrl", ctx.url)

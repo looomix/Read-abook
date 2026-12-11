@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.readabook"
-version = "1.0.0"
+version = "1.1.0-opt"
 
 base { archivesName.set("readabook-core") }
 

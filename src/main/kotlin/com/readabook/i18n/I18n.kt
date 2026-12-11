@@ -120,7 +120,17 @@ object I18n {
         "ai.thinking" to "Thinking…",
         "about.title" to "About Read abook",
         "about.version" to "Version %s · local-first clean reader shell",
-        "about.legal" to "This software provides no book sources and hosts no content. Every source is imported by the user, who is solely responsible for its origin and legality. The software only offers rule parsing, text rendering and local management; it holds no rights in, and bears no obligation for, third-party content."
+        "about.legal" to "This software provides no book sources and hosts no content. Every source is imported by the user, who is solely responsible for its origin and legality. The software only offers rule parsing, text rendering and local management; it holds no rights in, and bears no obligation for, third-party content.",
+        "tools.enhanced" to "Enhanced tools",
+        "tools.webclip" to "Web clipped book",
+        "tools.opds" to "OPDS catalog",
+        "tools.audit" to "Source security audit",
+        "reader.autoscroll" to "Auto scroll",
+        "settings.autoTheme" to "Auto day/night",
+        "settings.vertical" to "Vertical layout",
+        "settings.tls" to "Require TLS",
+        "settings.continueTts" to "Continuous reading",
+        "knowledge.export" to "Export notes"
     )
 
     private val zh = mapOf(
@@ -222,7 +232,17 @@ object I18n {
         "about.version" to "版本 %s · 本地优先的纯净阅读壳",
         "about.legal" to "本软件不提供、不内置、不托管任何书源与书籍内容。所有书源均由使用者自行导入，" +
             "其来源与合法性由使用者自行负责。软件仅提供规则解析、文本渲染与本地管理能力，" +
-            "对第三方站点的内容不享有权利、不承担义务。"
+            "对第三方站点的内容不享有权利、不承担义务。",
+        "tools.enhanced" to "增强工具",
+        "tools.webclip" to "网页剪藏",
+        "tools.opds" to "OPDS 目录",
+        "tools.audit" to "书源安全审计",
+        "reader.autoscroll" to "自动翻页",
+        "settings.autoTheme" to "自动日夜",
+        "settings.vertical" to "中文竖排",
+        "settings.tls" to "强制 TLS",
+        "settings.continueTts" to "跨章连续朗读",
+        "knowledge.export" to "导出笔记"
     )
 
     fun t(key: String): String = (if (lang == Lang.EN) en[key] else zh[key]) ?: key

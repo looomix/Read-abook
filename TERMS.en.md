@@ -1,6 +1,6 @@
 # Read abook — Terms of Use and Disclaimer
 
-**Version 1.0** | **Effective: 9 December 2026** | 中文版（为准）: [`TERMS.md`](TERMS.md)
+**Version 1.1** | **Effective: 11 December 2026** | 中文版（为准）: [`TERMS.md`](TERMS.md)
 
 > These terms govern the use of Read abook (the "Software"). **By downloading, installing, running, copying or otherwise using the Software, you confirm that you have read, understood and accepted these terms in full.** If you do not accept them, stop using the Software and delete it together with all copies.
 >

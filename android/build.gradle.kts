@@ -29,8 +29,8 @@ android {
         // 原来写 24，装到 Android 7.x 会直接 NoClassDefFoundError，这里与 README 的 8.0+ 对齐。
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0-opt"
     }
 
     signingConfigs {

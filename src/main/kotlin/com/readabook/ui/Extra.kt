@@ -282,5 +282,7 @@ fun ToolsScreen(state: AppState) {
                 }
             }
         }
+        Spacer(Modifier.height(14.dp))
+        EnhancedToolsSection(state)
     }
 }

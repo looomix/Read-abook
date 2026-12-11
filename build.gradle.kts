@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.readabook"
-version = "1.0.0"
+version = "1.1.0-opt"
 
 kotlin { jvmToolchain(21) }
 
@@ -33,7 +33,7 @@ compose.desktop {
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb
             )
             packageName = "Readabook"
-            packageVersion = "1.0.0"
+            packageVersion = "1.1.0"
             description = "Read abook - 多格式、本地优先的纯净阅读器"
             vendor = "Read abook"
             modules("java.sql", "java.net.http", "jdk.httpserver")

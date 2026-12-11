@@ -203,7 +203,53 @@ data class Settings(
     val syncEncryptPass: String = "",
     val personaPreset: String = "伴读",
     val language: String = "zh",
-    val updateFeed: String = ""
+    val updateFeed: String = "",
+
+    // ---- 阶段一/二新增：搜索并发数、TTS定时、字体大小、本地检索 ----
+    /** 并发搜索的书源数量上限 */
+    val searchConcurrency: Int = 8,
+    /** 渐进式展示搜索结果：书源逐个返回即刷新 */
+    val progressiveSearch: Boolean = true,
+    /** 同一本书允许搜索并发的换源数量 */
+    val maxSourcesPerSearch: Int = 40,
+    /** 朗读定时停止（分钟，0=不限时） */
+    val ttsSleepMinutes: Int = 0,
+    /** 章节正文是否预取下一章 */
+    val prefetchNextChapter: Boolean = true,
+    /** 首次启动引导是否已看过 */
+    val onboardingDone: Boolean = false,
+
+    // ---- 阶段三增强（全平台对齐）----
+    // 书源与搜索
+    val opdsUrl: String = "",                       // #07 OPDS 目录客户端
+    val sourceAuditOnImport: Boolean = true,        // #12 导入时规则安全审计
+    val autoCheckChapters: Boolean = false,         // #10 后台目录巡检/新章提醒
+    val searchQualitySort: Boolean = true,          // #11 搜索质量评分排序
+    // 阅读体验
+    val customCss: String = "",                     // #13 EPUB CSS 注入
+    val verticalLayout: Boolean = false,            // #14 中文竖排
+    val autoTheme: Boolean = false,                 // #18 自动日夜
+    val autoScrollSpeed: Float = 0f,                // #21 自动翻页速度（字/秒，0=关）
+    val findRegex: Boolean = false,                 // #23 全书搜索正则
+    // AI 与知识
+    val embedProvider: String = "local",            // #26 嵌入来源 local/openai
+    val embedBaseUrl: String = "",                  // #26 远端 embedding 端点
+    val embedApiKey: String = "",
+    val indexFullBook: Boolean = false,             // #27 全书索引（关=仅已读，防剧透）
+    val aiProviderPreset: String = "custom",        // #28 供应商预设
+    val bilingualMode: Boolean = false,             // #32 双语对照
+    val translateLang: String = "en",               // #32 目标语言
+    val noteTags: String = "",                      // #34 笔记标签（逗号分隔）
+    // 听书
+    val ttsContinueChapters: Boolean = true,        // #41 跨章连续朗读
+    val sleepFadeOut: Boolean = true,               // #43 定时结束渐弱
+    val favoriteVoices: String = "",                // #42 收藏音色
+    // 同步与工程
+    val tlsRequired: Boolean = false,               // #45 强制 TLS
+    val kosyncUrl: String = "",                     // #48 KOSync 深度兼容
+    val kosyncUser: String = "",
+    val kosyncPass: String = "",
+    val updateChannel: String = "stable"            // #58 更新通道（差分包预留）
 )
 
 /** 人物卡：由 LLM 从已读章节里抽取，只存本机。 */@Serializable

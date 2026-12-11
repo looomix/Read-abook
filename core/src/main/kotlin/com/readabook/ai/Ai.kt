@@ -13,8 +13,13 @@ import kotlin.math.sqrt
 /** 语义检索与角色伴读：BYOK，本地优先，全部走 OpenAI 兼容协议。 */
 object Ai {
 
-    data class Cfg(val base: String, val key: String, val model: String, val embedModel: String) {
+    data class Cfg(
+        val base: String, val key: String, val model: String, val embedModel: String,
+        // #26：可独立的 embedding 服务端点/密钥；留空则回落到生成模型 base，再回落本地 n-gram
+        val embedBase: String = "", val embedKey: String = ""
+    ) {
         val ready: Boolean get() = base.isNotBlank() && key.isNotBlank()
+        val embedReady: Boolean get() = embedBase.isNotBlank() || ready
     }
 
     /** 引用：章节号 + 片段，点击可回原文。 */
@@ -38,15 +43,17 @@ object Ai {
 
     suspend fun embed(cfg: Cfg, texts: List<String>): List<DoubleArray> = withContext(Dispatchers.IO) {
         if (texts.isEmpty()) return@withContext emptyList()
-        // 本地优先：没有 Key 或远端失败时自动回落到字符 n-gram 哈希嵌入
-        if (!cfg.ready) return@withContext texts.map { LocalEmbed.embed(it) }
+        // 本地优先：没有可用 embedding 端点时回落到字符 n-gram 哈希嵌入（无网兜底）
+        if (!cfg.embedReady) return@withContext texts.map { LocalEmbed.embed(it) }
+        val eBase = cfg.embedBase.ifBlank { cfg.base }
+        val eKey = if (cfg.embedBase.isNotBlank()) cfg.embedKey else cfg.key
         val body = buildJsonObject {
             put("model", cfg.embedModel.ifBlank { "text-embedding-3-small" })
             put("input", buildJsonArray { texts.forEach { add(it) } })
         }.toString()
         val resp = Net.post(
-            cfg.base.trimEnd('/') + "/embeddings", body,
-            mapOf("Authorization" to "Bearer ${cfg.key}", "Content-Type" to "application/json"),
+            eBase.trimEnd('/') + "/embeddings", body,
+            mapOf("Authorization" to "Bearer $eKey", "Content-Type" to "application/json"),
             timeoutSec = 60
         )
         if (!resp.ok) return@withContext texts.map { LocalEmbed.embed(it) }

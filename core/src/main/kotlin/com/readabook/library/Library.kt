@@ -89,6 +89,27 @@ object Library {
         return book
     }
 
+    /** 从纯文本直接建一本本地书（网页剪藏 / URL 转书用）。 */
+    fun importTextAsBook(store: Store, title: String, text: String, group: String = "剪藏"): Book {
+        val book = Book(
+            id = UUID.randomUUID().toString(), title = title, kind = BookKind.LOCAL,
+            groupId = group, addedAt = System.currentTimeMillis(),
+            lastReadAt = System.currentTimeMillis(), wordCount = text.length.toString()
+        )
+        val chapters = splitTxt(text, book.id)
+        store.saveBook(book)
+        store.saveChapters(book.id, chapters)
+        chapters.forEachIndexed { i, ch ->
+            val range = ch.url.split(":")
+            if (range.size == 2) {
+                val a = range[0].toIntOrNull() ?: 0
+                val b = range[1].toIntOrNull() ?: text.length
+                store.putCache(book.id, i, text.substring(a.coerceIn(0, text.length), b.coerceIn(0, text.length)))
+            }
+        }
+        return book
+    }
+
     fun splitTxt(text: String, bookId: String = "local"): List<Chapter> {
         if (text.isBlank()) return emptyList()
         val matches = chapterPattern.findAll(text).toList()

@@ -32,13 +32,15 @@ import com.readabook.tts.Narrator
 import com.readabook.tts.Tts
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.Serializable
 import java.io.File
 import java.util.UUID
 
 enum class Screen { SHELF, SEARCH, SOURCES, NOTES, GRAPH, TOOLS, SETTINGS, READER }
 
-const val APP_VERSION = "1.0.0"
+const val APP_VERSION = "1.1.0-opt"
 
 /** 待确认的导入：先算差异，再让用户决定，避免一份烂源把好源覆盖掉。 */
 data class ImportPreview(
@@ -49,6 +51,25 @@ data class ImportPreview(
 )
 
 data class SearchHit(val chapterIndex: Int, val chapterTitle: String, val offset: Int, val snippet: String)
+
+/**
+ * 主题包只含外观字段。早期版本直接导出整份 Settings（含 AI Key、WebDAV/KOSync 口令），
+ * 把主题发给别人就等于泄露凭据，这里显式白名单化。
+ */
+@Serializable
+private data class ThemeSnapshot(
+    val name: String = "readabook-theme",
+    val theme: String = "paper",
+    val fontSize: Float = 19f,
+    val lineHeight: Float = 1.9f,
+    val paragraphSpacing: Float = 0.8f,
+    val fontFamily: String = "serif",
+    val pageMode: String = "cover",
+    val columns: Int = 1,
+    val marginH: Float = 72f,
+    val indent: Boolean = true,
+    val textAlignJustify: Boolean = true
+)
 
 class AppState(val store: Store) {
 
@@ -67,6 +88,15 @@ class AppState(val store: Store) {
     var query by mutableStateOf("")
     var searching by mutableStateOf(false)
     var results by mutableStateOf<List<SearchResult>>(emptyList())
+    /** 渐进式搜索：已完成/参与的书源计数，供 UI 显示"已从 N 个书源收集到 M 条" */
+    var searchSourcesDone by mutableStateOf(0)
+    var searchSourcesTotal by mutableStateOf(0)
+
+    // 一键换源（阶段二）
+    var switchOpen by mutableStateOf(false)
+    var switchCandidates by mutableStateOf<List<SearchResult>>(emptyList())
+    var switchBusy by mutableStateOf(false)
+    var onboardingOpen by mutableStateOf(false)
 
     var currentBook by mutableStateOf<Book?>(null)
     var chapters by mutableStateOf<List<Chapter>>(emptyList())
@@ -132,7 +162,8 @@ class AppState(val store: Store) {
     var lastImportMessage by mutableStateOf("")
     var sleepRemain by mutableStateOf(0)
 
-    private val sleepTimer = SleepTimer(scope) { stopTts() }
+    // #43：定时结束前渐弱（依据设置开关）；narrator 在上述字段已初始化
+    private val sleepTimer = SleepTimer(scope, { stopTts() }, { g -> if (settings.sleepFadeOut) narrator.setVolume(g) })
     private var autoSync: AutoSync? = null
 
     private var sessionStart = 0L
@@ -152,6 +183,12 @@ class AppState(val store: Store) {
             }
         }
         I18n.set(I18n.of(settings.language))
+        // 首次启动引导：教用户"先导入书源"，同类产品最大的上手门槛
+        if (!loaded.onboardingDone) onboardingOpen = true
+        // #18 自动日夜：按当前小时决定初始深色
+        if (loaded.autoTheme) {
+            dark = com.readabook.extras.Extras.shouldNight(java.time.LocalDateTime.now().hour)
+        }
         AppLog.info("启动：${store.dir.absolutePath}")
         if (store.skills().isEmpty()) Studio.builtinSkills().forEach { store.saveSkill(it) }
         refreshLibraryData()
@@ -236,9 +273,13 @@ class AppState(val store: Store) {
         var n = 0
         (p.added + p.conflict).forEach { s ->
             val v = SourceService.validateStatic(s)
+            // #12：导入时静态审计规则能力，高风险写入备注提示
+            val audit = com.readabook.extras.Extras.auditSource(s)
+            val auditNote = if (settings.sourceAuditOnImport && audit.risk == "high")
+                "⚠安全审计：${audit.findings.firstOrNull() ?: "含高风险规则"}" else null
             store.saveSource(s.copy(
                 health = if (v.ok) "unknown" else "fail",
-                note = if (v.ok) "待检测" else "${v.stage}：${v.detail}"
+                note = auditNote ?: if (v.ok) "待检测" else "${v.stage}：${v.detail}"
             ))
             n++
         }
@@ -346,14 +387,52 @@ class AppState(val store: Store) {
     fun search() {
         val q = query.trim()
         if (q.isEmpty()) { toast("先输入书名或作者"); return }
+        val enabled = store.allSources().filter { it.enabled && !it.searchUrl.isNullOrBlank() }
+        if (enabled.isEmpty()) { toast("先导入并启用带搜索规则的书源"); return }
         searching = true
+        results = emptyList()
+        searchSourcesDone = 0
+        searchSourcesTotal = enabled.size.coerceAtMost(settings.maxSourcesPerSearch.coerceIn(1, 200))
         scope.launch {
-            val r = SourceService.searchAll(store.allSources(), q)
-            withContext(Dispatchers.Main) {
-                results = r
-                searching = false
-                if (r.isEmpty()) toast("没有结果，可能需要更新书源")
+            val st = settings
+            val permits = Semaphore(st.searchConcurrency.coerceIn(1, 32))
+            val picked = enabled.take(st.maxSourcesPerSearch.coerceIn(1, 200))
+            val collected = java.util.Collections.synchronizedList(mutableListOf<SearchResult>())
+            val seen = java.util.Collections.synchronizedSet(HashSet<String>())
+            val health = enabled.associate { it.localId to (if (it.health == "ok") 2 else if (it.health == "fail") 0 else 1) }
+
+            suspend fun publishSnapshot() {
+                val snapshot = collected.toList().sortedWith(
+                    compareByDescending<SearchResult> { if (it.lastChapter.isNotBlank()) 1 else 0 }
+                        .thenByDescending { health[it.sourceId] ?: 1 }
+                        .thenByDescending { it.lastChapter.length }
+                )
+                withContext(Dispatchers.Main) { results = snapshot }
             }
+
+            coroutineScope {
+                picked.map { src ->
+                    async(Dispatchers.IO) {
+                        permits.withPermit {
+                            runCatching {
+                                withTimeoutOrNull(25_000) { SourceService.search(src, q).take(40) } ?: emptyList()
+                            }.getOrDefault(emptyList())
+                        }.also { hits ->
+                            val fresh = hits.filter { seen.add(it.bookUrl) }
+                            if (fresh.isNotEmpty()) {
+                                collected.addAll(fresh)
+                                if (st.progressiveSearch) publishSnapshot()
+                            }
+                            withContext(Dispatchers.Main) { searchSourcesDone++ }
+                        }
+                    }
+                }.awaitAll()
+            }
+            // 收敛：无论渐进开关如何，结束时都按统一规则排一次
+            publishSnapshot()
+            val empty = collected.isEmpty()
+            withContext(Dispatchers.Main) { searching = false }
+            if (empty) toast("没有结果，书源可能已失效或需要更新")
         }
     }
 
@@ -379,6 +458,135 @@ class AppState(val store: Store) {
             withContext(Dispatchers.Main) { reload(); toast("已加入书架：${target.title}") }
             onDone(target)
         }
+    }
+
+    // ---------------- 一键换源（阶段二，与 Android 端对齐） ----------------
+
+    /** 在其他启用书源里按书名找候选，供换源面板选择。 */
+    fun searchAlternatives() {
+        val book = currentBook
+        if (book == null) { toast("先打开一本书"); return }
+        val title = book.title.trim()
+        if (title.isBlank()) { toast("书名为空，无法换源"); return }
+        val others = store.allSources().filter {
+            it.enabled && it.localId != book.sourceId && !it.searchUrl.isNullOrBlank()
+        }
+        if (others.isEmpty()) { toast("没有其他启用且带搜索规则的书源可换"); return }
+        switchOpen = true
+        switchCandidates = emptyList()
+        switchBusy = true
+        scope.launch {
+            val st = settings
+            val permits = Semaphore(st.searchConcurrency.coerceIn(1, 16))
+            val picked = others.take(st.maxSwitchSources.coerceIn(1, 200))
+            val found = coroutineScope {
+                picked.map { src ->
+                    async(Dispatchers.IO) {
+                        permits.withPermit {
+                            runCatching { withTimeoutOrNull(20_000) { SourceService.search(src, title).take(10) } ?: emptyList() }
+                                .getOrDefault(emptyList())
+                        }
+                    }
+                }.awaitAll().flatten()
+            }
+            val cands = found.filter {
+                val n = it.name.trim()
+                n.isNotBlank() && (n == title || n.contains(title.take(4)) || title.contains(n.take(4)))
+            }.distinctBy { it.sourceId + it.bookUrl }.take(30)
+            withContext(Dispatchers.Main) {
+                switchCandidates = cands
+                switchBusy = false
+                if (cands.isEmpty()) toast("没有找到匹配的换源结果")
+            }
+        }
+    }
+
+    /**
+     * 切换书源：沿用同一 book id，按「章号」而非 URL 保留进度/书签/笔记/人物卡，
+     * 只替换 sourceId/originUrl/tocUrl 并重建目录与正文缓存。
+     */
+    fun switchTo(candidate: SearchResult) {
+        val book = currentBook ?: return
+        val src = store.allSources().firstOrNull { it.localId == candidate.sourceId } ?: return
+        switchBusy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val detail = SourceService.detail(src, candidate.bookUrl)
+                    val probe = if (detail.title.isNotBlank()) detail
+                    else book.copy(sourceId = src.localId, originUrl = candidate.bookUrl, tocUrl = candidate.bookUrl)
+                    val newChapters = SourceService.chapters(src, probe)
+                    if (newChapters.isEmpty()) throw IllegalStateException("该书源取不到目录")
+
+                    // 先快照进度与锚点，deleteBook 会级联清空，随后按章号还原
+                    val oldProgress = store.progress(book.id)
+                    val oldIdx = oldProgress?.chapterIndex ?: chapterIndex
+                    val oldOffset = oldProgress?.charOffset ?: 0
+                    val oldNotes = store.notes(book.id)
+                    val oldBookmarks = store.bookmarks(book.id)
+                    val oldChars = store.characters(book.id)
+
+                    store.deleteBook(book.id)
+                    val lastIdx = newChapters.lastIndex
+                    val switched = detail.copy(
+                        id = book.id,
+                        sourceId = src.localId,
+                        originUrl = candidate.bookUrl,
+                        tocUrl = candidate.bookUrl,
+                        title = detail.title.ifBlank { book.title },
+                        lastReadAt = System.currentTimeMillis(),
+                        addedAt = book.addedAt
+                    )
+                    store.saveBook(switched)
+                    store.saveChapters(book.id, newChapters)
+                    val keptIdx = oldIdx.coerceIn(0, lastIdx)
+                    store.saveProgress(
+                        Progress(
+                            bookId = book.id, chapterIndex = keptIdx, charOffset = oldOffset,
+                            percent = (keptIdx + 1).toFloat() / newChapters.size.coerceAtLeast(1),
+                            deviceId = deviceId, updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    oldBookmarks.forEach { bm ->
+                        store.saveBookmark(bm.copy(chapterIndex = bm.chapterIndex.coerceIn(0, lastIdx)))
+                    }
+                    oldNotes.forEach { n ->
+                        store.saveNote(n.copy(chapterIndex = n.chapterIndex.coerceIn(0, lastIdx)))
+                    }
+                    if (oldChars.isNotEmpty()) {
+                        store.saveCharacters(book.id, oldChars.map { c -> c.copy(chapterIndex = c.chapterIndex.coerceIn(0, lastIdx)) })
+                    }
+                    Triple(store.findBook(book.id), newChapters, keptIdx)
+                }
+            }
+            result.fold(
+                onSuccess = { (fresh, newChapters, keptIdx) ->
+                    withContext(Dispatchers.Main) {
+                        if (fresh != null) currentBook = fresh
+                        chapters = newChapters
+                        chapterIndex = keptIdx
+                        switchOpen = false
+                        switchBusy = false
+                        reload()
+                        toast("已换源：${src.name}，共 ${newChapters.size} 章（进度按章号保留）")
+                    }
+                    fresh?.let { openBook(it) }
+                },
+                onFailure = { e ->
+                    withContext(Dispatchers.Main) {
+                        switchBusy = false
+                        toast("换源失败：${e.message ?: "未知错误"}")
+                    }
+                }
+            )
+        }
+    }
+
+    fun closeSwitch() { switchOpen = false }
+
+    fun finishOnboarding() {
+        saveSettings { it.copy(onboardingDone = true) }
+        onboardingOpen = false
     }
 
     fun importTxt(file: File) {
@@ -499,6 +707,11 @@ class AppState(val store: Store) {
         store.saveBook(book.copy(lastReadAt = System.currentTimeMillis()))
     }
 
+    /** 阅读页翻页时累加本次会话读过的字数（之前从未被写入，导致热力图/连续天数恒为空）。 */
+    fun noteReading(chars: Int) {
+        if (chars > 0) sessionChars += chars
+    }
+
     /** 换章/退出阅读时把本次时长与字数记进统计。 */
     fun flushSession() {
         if (sessionStart <= 0L) return
@@ -559,6 +772,12 @@ class AppState(val store: Store) {
             val hits = mutableListOf<SearchHit>()
             val src = store.allSources().firstOrNull { it.localId == book.sourceId }
             var fetched = 0
+            // #23：正则开关；非法正则自动回退字面量，避免整章查找抛异常
+            val regex = if (settings.findRegex) runCatching { Regex(q) }.getOrNull() else null
+            if (settings.findRegex && regex == null) {
+                withContext(Dispatchers.Main) { findBusy = false; toast("正则表达式不合法") }
+                return@launch
+            }
             for (ch in chapters) {
                 if (hits.size >= 80 || fetched >= 40) break
                 val text = store.cache(book.id, ch.index) ?: run {
@@ -566,14 +785,22 @@ class AppState(val store: Store) {
                     runCatching { Library.chapterText(store, src, book, ch.index) }.getOrDefault("")
                 }
                 if (text.isBlank()) continue
-                var from = 0
-                while (hits.size < 80) {
-                    val at = text.indexOf(q, from)
-                    if (at < 0) break
-                    val start = (at - 12).coerceAtLeast(0)
-                    val end = (at + q.length + 18).coerceAtMost(text.length)
-                    hits += SearchHit(ch.index, ch.title, at, text.substring(start, end).replace("\n", " "))
-                    from = at + q.length
+                if (regex != null) {
+                    regex.findAll(text).take(80 - hits.size).forEach { m ->
+                        val start = (m.range.first - 12).coerceAtLeast(0)
+                        val end = (m.range.last + 19).coerceAtMost(text.length)
+                        hits += SearchHit(ch.index, ch.title, m.range.first, text.substring(start, end).replace("\n", " "))
+                    }
+                } else {
+                    var from = 0
+                    while (hits.size < 80) {
+                        val at = text.indexOf(q, from)
+                        if (at < 0) break
+                        val start = (at - 12).coerceAtLeast(0)
+                        val end = (at + q.length + 18).coerceAtMost(text.length)
+                        hits += SearchHit(ch.index, ch.title, at, text.substring(start, end).replace("\n", " "))
+                        from = at + q.length
+                    }
                 }
             }
             withContext(Dispatchers.Main) {
@@ -597,7 +824,12 @@ class AppState(val store: Store) {
             val display = PageBreaker.prepare(chapterText, settings.indent)
             val segments = Tts.segment(display)
                 .filterNot { seg -> Audio.matchesAny(seg.text, settings.ttsFilters) }
-            if (segments.isEmpty()) { toast("本章内容被朗读过滤规则全部跳过"); return@launch }
+            if (segments.isEmpty()) {
+                // 早退时必须复位播放标志，否则「朗读中」会一直亮着且再点无法恢复
+                withContext(Dispatchers.Main) { ttsPlaying = false }
+                toast("本章内容被朗读过滤规则全部跳过")
+                return@launch
+            }
             // 生产/消费分离：合成第 i 段时，i+1 已在队列里，播放不空档
             val files = Channel<Pair<Int, File?>>(capacity = 2)
             val producer = launch {
@@ -647,11 +879,25 @@ class AppState(val store: Store) {
                 }
             } finally {
                 producer.cancel()
+                val naturalEnd = played >= segments.size && ttsPlaying && !ttsPaused
                 withContext(Dispatchers.Main) {
                     ttsPlaying = false; ttsPaused = false; ttsProgress = 0f
                     ttsRange = null; ttsSegText = ""
                 }
                 narrator.stop()
+                // #41 跨章连续朗读：自然播完且开启续读时，切下一章后自动接着读
+                if (naturalEnd && settings.ttsContinueChapters && chapterIndex + 1 < chapters.size) {
+                    withContext(Dispatchers.Main) {
+                        loadChapter(chapterIndex + 1)
+                        toast("连续朗读：进入下一章")
+                    }
+                    // 等正文加载完成后再启动朗读
+                    scope.launch {
+                        var tries = 0
+                        while (loadingText && tries++ < 40) delay(100)
+                        if (chapterText.isNotBlank()) toggleTts()
+                    }
+                }
             }
         }
     }
@@ -688,7 +934,10 @@ class AppState(val store: Store) {
 
     // ---------------- AI ----------------
 
-    private fun aiCfg(): Ai.Cfg = Ai.Cfg(settings.aiBaseUrl, settings.aiApiKey, settings.aiModel, settings.aiEmbedModel)
+    private fun aiCfg(): Ai.Cfg = Ai.Cfg(
+        settings.aiBaseUrl, settings.aiApiKey, settings.aiModel, settings.aiEmbedModel,
+        embedBase = settings.embedBaseUrl, embedKey = settings.embedApiKey
+    )
 
     fun askAi(question: String) {
         val cfg = aiCfg()
@@ -708,7 +957,15 @@ class AppState(val store: Store) {
         aiAnswer = ""
         aiRefs = emptyList()
         scope.launch {
-            val ans = Ai.ask(store, book.id, chapterIndex, cfg, effectivePersona, q)
+            // 网络异常不能让 aiBusy 永远为 true（界面会永久显示"思考中"）
+            val ans = runCatching { Ai.ask(store, book.id, chapterIndex, cfg, effectivePersona, q) }.getOrNull()
+            if (ans == null) {
+                withContext(Dispatchers.Main) {
+                    aiBusy = false
+                    toast("伴读请求失败，检查网络与 AI 配置")
+                }
+                return@launch
+            }
             val texts = ans.refs.associate { r -> r.chapterIndex to store.cache(book.id, r.chapterIndex).orEmpty() }
             withContext(Dispatchers.Main) {
                 aiAnswer = ans.text.ifBlank { "没有拿到回答，检查索引是否已建立。" }
@@ -726,16 +983,17 @@ class AppState(val store: Store) {
         if (chapters.isEmpty()) { toast("还没有章节，无法建索引"); return }
         aiBusy = true
         scope.launch {
-            // 只索引"读到当前章"为止，既符合防剧透承诺，也避免把整本书正文一次性堆进内存
-            val upTo = chapterIndex.coerceIn(0, chapters.lastIndex)
+            // #27：默认只索引已读章（防剧透）；开启"全书索引"后索引整本
+            val upTo = if (settings.indexFullBook) chapters.lastIndex else chapterIndex.coerceIn(0, chapters.lastIndex)
             val map = (0..upTo).associateWith { Library.readTextSync(store, book, it) }
             val built = runCatching { Ai.indexBook(store, book.id, map, cfg) }.isSuccess
             withContext(Dispatchers.Main) {
                 aiBusy = false
                 aiCache.clear()
                 toast(
-                    if (built) "已索引前 ${upTo + 1} 章（读到哪索引到哪，不剧透后文）"
-                    else "索引失败，检查文本"
+                    if (!built) "索引失败，检查文本"
+                    else if (settings.indexFullBook) "已索引全书 ${upTo + 1} 章（含未读，注意剧透）"
+                    else "已索引前 ${upTo + 1} 章（读到哪索引到哪，不剧透后文）"
                 )
             }
         }
@@ -748,9 +1006,11 @@ class AppState(val store: Store) {
         aiBusy = true
         aiAnswer = ""
         scope.launch {
-            val text = Ai.summarize(cfg, chapters.getOrNull(chapterIndex)?.title ?: "本章", chapterText)
+            val text = runCatching {
+                Ai.summarize(cfg, chapters.getOrNull(chapterIndex)?.title ?: "本章", chapterText)
+            }.getOrDefault("")
             withContext(Dispatchers.Main) {
-                aiAnswer = text.ifBlank { "摘要生成失败" }
+                aiAnswer = text.ifBlank { "摘要生成失败，检查网络与 AI 配置" }
                 aiBusy = false
             }
         }
@@ -825,6 +1085,7 @@ class AppState(val store: Store) {
     /** 启服时调用，把配对码与二维码内容同步到 UI。 */
     fun refreshPairing(port: Int) {
         pairCodeState = Sync.pairCode
+        AppLog.info("配对服务就绪：端口 $port，配对码 $pairCodeState")
     }
 
     fun pairInfo(port: Int = 8765): PairInfo = PairInfo(Pairing.localIps(), port, pairCodeState)
@@ -970,10 +1231,24 @@ class AppState(val store: Store) {
         val word = selectedText.trim()
         if (word.isBlank()) { toast("先选中一个词"); return }
         scope.launch {
-            val entry = Notebook.lookup(word)
+            // #33：离线词典优先（~/.readabook/dictionary.tsv，每行：词\t释义）
+            val local = withContext(Dispatchers.IO) {
+                val f = java.io.File(store.dir, "dictionary.tsv")
+                if (!f.exists()) return@withContext null
+                runCatching {
+                    f.readLines().firstOrNull { line ->
+                        val cols = line.split('\t', limit = 2)
+                        cols.size == 2 && cols[0].trim().equals(word, ignoreCase = true)
+                    }?.let { line ->
+                        val cols = line.split('\t', limit = 2)
+                        com.readabook.notes.Notebook.DictEntry(word, "", cols[1].trim(), "离线词典")
+                    }
+                }.getOrNull()
+            }
+            val entry = local ?: Notebook.lookup(word)
             withContext(Dispatchers.Main) {
                 dictEntry = entry
-                if (entry == null) toast("没有查到「$word」")
+                if (entry == null) toast("没有查到「$word」（可导入 dictionary.tsv 离线词典）")
             }
         }
     }
@@ -1167,6 +1442,7 @@ class AppState(val store: Store) {
     // ---------------- 听书定时（#23） ----------------
 
     fun startSleep(minutes: Int) {
+        if (minutes !in 1..240) { toast("定时分钟数需在 1–240 之间"); return }
         sleepTimer.start(minutes)
         sleepRemain = minutes
         toast("已设置 ${minutes} 分钟后停止朗读")
@@ -1175,6 +1451,217 @@ class AppState(val store: Store) {
     fun cancelSleep() {
         sleepTimer.cancel()
         sleepRemain = 0
+    }
+
+    // ================= 阶段三增强：书源与搜索（#04-#12） =================
+
+    /** #12：查看单条书源的安全审计结果 */
+    fun auditSourceText(s: BookSource): String {
+        val r = com.readabook.extras.Extras.auditSource(s)
+        return when {
+            r.findings.isEmpty() -> "未发现高风险规则（风险等级：${r.risk}）"
+            else -> "风险等级：${r.risk}\n" + r.findings.joinToString("\n") { "· $it" }
+        }
+    }
+
+    /** #08：网页剪藏——抓取 URL 并转成本地书 */
+    fun webClip(url: String, title: String, onDone: () -> Unit = {}) {
+        val u = url.trim()
+        if (!u.startsWith("http")) { toast("请输入以 http(s) 开头的网址"); return }
+        scope.launch {
+            val html = withContext(Dispatchers.IO) { com.readabook.net.Net.get(u, emptyMap()).body }
+            val text = com.readabook.extras.Extras.webClipToText(html)
+            if (text.length < 50) {
+                withContext(Dispatchers.Main) { toast("正文太短或抓取失败，可能需登录") }
+                return@launch
+            }
+            val name = title.ifBlank { u.substringAfter("//").substringBefore("/").take(30) }
+            val book = com.readabook.library.Library.importTextAsBook(store, name, text)
+            withContext(Dispatchers.Main) { reload(); toast("已剪藏《${book.title}》"); onDone() }
+        }
+    }
+
+    /** #07：从 OPDS 目录抓取可选书籍（返回供 UI 展示） */
+    var opdsEntries by mutableStateOf<List<com.readabook.extras.Extras.OpdsEntry>>(emptyList())
+    fun fetchOpds(onDone: () -> Unit = {}) {
+        val u = settings.opdsUrl.trim()
+        if (!u.startsWith("http")) { toast("先在设置里填写 OPDS 目录地址"); return }
+        scope.launch {
+            val xml = withContext(Dispatchers.IO) { com.readabook.net.Net.get(u, emptyMap()).body }
+            val entries = com.readabook.extras.Extras.parseOpds(xml)
+            withContext(Dispatchers.Main) {
+                opdsEntries = entries
+                toast(if (entries.isEmpty()) "OPDS 目录为空或格式不符" else "OPDS 找到 ${entries.size} 本")
+                onDone()
+            }
+        }
+    }
+
+    /** #11：对当前搜索结果重新按质量评分排序（UI 可切换） */
+    fun reRankSearchResults() {
+        val health = store.allSources().associate { it.localId to (if (it.health == "ok") 2 else if (it.health == "fail") 0 else 1) }
+        results = com.readabook.extras.Extras.rankResults(results, health)
+    }
+
+    // ================= 阶段三增强：阅读体验（#13-#24） =================
+
+    /** #21：自动翻页——按设定速度滚动，到章末自动下一章 */
+    private var autoScrollJob: Job? = null
+    var autoScrolling by mutableStateOf(false)
+    fun toggleAutoScroll() {
+        if (autoScrolling) {
+            autoScrollJob?.cancel(); autoScrolling = false; return
+        }
+        val speed = settings.autoScrollSpeed
+        if (speed <= 0f) { toast("先在设置里调高自动翻页速度"); return }
+        autoScrolling = true
+        autoScrollJob = scope.launch {
+            while (autoScrolling) {
+                delay((1000f / speed).toLong().coerceIn(16L, 2000L))
+                withContext(Dispatchers.Main) {
+                    if (pageIndex + 1 < pageCount) pageIndex++
+                    else if (chapterIndex + 1 < chapters.size) nextChapter()
+                    else { autoScrolling = false }
+                }
+            }
+        }
+    }
+
+    /** #23：全书搜索（支持正则开关） */
+    fun setFindRegex(on: Boolean) { saveSettings { it.copy(findRegex = on) } }
+
+    /** #18：自动日夜开关切换时立即按当前时间生效 */
+    fun toggleAutoTheme(on: Boolean) {
+        saveSettings { it.copy(autoTheme = on) }
+        if (on) dark = com.readabook.extras.Extras.shouldNight(java.time.LocalDateTime.now().hour)
+    }
+
+    /** #17：导出当前主题为 JSON 文件（只含外观字段，绝不带密钥/口令） */
+    fun exportTheme(file: File) {
+        val snap = ThemeSnapshot(
+            name = "readabook-theme", theme = settings.theme, fontSize = settings.fontSize,
+            lineHeight = settings.lineHeight, paragraphSpacing = settings.paragraphSpacing,
+            fontFamily = settings.fontFamily, pageMode = settings.pageMode,
+            columns = settings.columns, marginH = settings.marginH,
+            indent = settings.indent, textAlignJustify = settings.textAlignJustify
+        )
+        file.writeText(com.readabook.extras.Extras.exportTheme(
+            AppJson.encodeToString(ThemeSnapshot.serializer(), snap), snap.name
+        ).json)
+        toast("主题已导出（不含密钥与口令）")
+    }
+
+    /** #17：从 JSON 导入外观主题（只合并外观相关字段） */
+    fun importTheme(file: File) {
+        val json = runCatching { file.readText() }.getOrNull()
+        if (json == null || !com.readabook.extras.Extras.validateTheme(json)) {
+            toast("主题文件格式不正确"); return
+        }
+        runCatching {
+            val t = AppJson.decodeFromString(ThemeSnapshot.serializer(), json)
+            saveSettings { s -> s.copy(
+                theme = t.theme, fontSize = t.fontSize, lineHeight = t.lineHeight,
+                paragraphSpacing = t.paragraphSpacing, fontFamily = t.fontFamily,
+                pageMode = t.pageMode, columns = t.columns, marginH = t.marginH,
+                indent = t.indent, textAlignJustify = t.textAlignJustify
+            ) }
+            dark = t.theme == "night"
+        }.onSuccess { toast("主题已应用") }.onFailure { toast("主题解析失败") }
+    }
+
+    /** #20：目录搜索过滤 */
+    fun filterToc(query: String): List<Int> =
+        com.readabook.extras.Extras.filterChapters(chapters.map { it.title }, query)
+
+    // ================= 阶段三增强：AI 与知识（#26-#36） =================
+
+    /** #28：应用 AI 供应商预设（一键填好地址与模型） */
+    fun applyProvider(key: String) {
+        val p = com.readabook.extras.Extras.provider(key)
+        saveSettings { it.copy(aiProviderPreset = key, aiBaseUrl = p.baseUrl, aiModel = p.model) }
+        toast("已应用 ${p.label} 预设，填好密钥即可用")
+    }
+
+    /** #42：试听音色（用一句样例合成并播放） */
+    fun previewVoice(voiceId: String) {
+        scope.launch {
+            val file = Tts.synthesize("欢迎使用阅读伴读，这是音色试听。", voiceId, 1.0f,
+                settings.ttsEngine, settings.aiBaseUrl, settings.aiApiKey)
+            if (file == null) toast("试听失败：检查朗读引擎配置")
+            else narrator.play(file)
+        }
+    }
+
+    /** #42：收藏/取消收藏音色 */
+    fun toggleFavoriteVoice(voiceId: String) {
+        val cur = settings.favoriteVoices.split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+        if (!cur.add(voiceId)) cur.remove(voiceId)
+        saveSettings { it.copy(favoriteVoices = cur.joinToString(",")) }
+    }
+
+    /** #36：生成并导出阅读周报 */
+    fun exportWeeklyReport(file: File) {
+        val titles = books.sortedByDescending { it.lastReadAt }.map { it.title }
+        // readingStats 的 second 是字数、third 才是毫秒；之前误把字数当分钟输出
+        val minutes = runCatching { store.readingStats(7).sumOf { it.third } / 60_000 }.getOrDefault(0L).toInt()
+        val noteN = books.sumOf { runCatching { store.notes(it.id).size }.getOrDefault(0) }
+        val hlN = books.sumOf { runCatching { store.highlights(it.id).size }.getOrDefault(0) }
+        val text = com.readabook.extras.Extras.weeklyReport(titles, minutes, noteN, hlN)
+        file.writeText(text)
+        toast("周报已导出")
+    }
+
+    /** #35：把当前书的高亮/笔记导出为 Anki TSV / Obsidian Markdown */
+    fun exportAnnotationsEnhanced(file: File, format: String) {
+        val book = currentBook ?: run { toast("先打开一本书"); return }
+        // highlights 是 notes 的子集，直接相加会把每条高亮重复导出一次
+        val cards = store.notes(book.id).map { n ->
+            Triple(n.text.ifBlank { n.content }, n.content, settings.noteTags)
+        }
+        val text = if (format == "anki") com.readabook.extras.Extras.toAnkiTsv(cards)
+                   else com.readabook.extras.Extras.toObsidian(cards)
+        file.writeText(text)
+        toast("已导出 ${format.uppercase()}（${cards.size} 条）")
+    }
+
+    // ================= 阶段三增强：同步与工程（#45-#60） =================
+
+    /** #57：自检并导出脱敏诊断（复用现有诊断） */
+    fun exportDiagnosticsEnhanced() { runSelfCheck(); exportDiagnostics() }
+
+    /** #10：新章提醒——巡检书架在线书的最新章，与入库时记录比较 */
+    var newChapterNotices by mutableStateOf<List<String>>(emptyList())
+    fun checkNewChapters() {
+        scope.launch {
+            // 多个 async 并发写入，普通 MutableList 非线程安全
+            val notices = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val online = books.filter { it.kind == com.readabook.model.BookKind.ONLINE && it.sourceId.isNotBlank() }
+            coroutineScope {
+                val permits = Semaphore(4)
+                online.map { b ->
+                    async(Dispatchers.IO) {
+                        permits.withPermit {
+                            val src = store.allSources().firstOrNull { it.localId == b.sourceId }
+                            if (src == null) return@withPermit
+                            val toc = runCatching {
+                                withTimeoutOrNull(20_000) { SourceService.chapters(src, b) }
+                            }.getOrNull() ?: return@withPermit
+                            val latest = toc.filterNot { it.volume }.lastOrNull()?.title.orEmpty()
+                            if (latest.isNotBlank() && latest != b.lastChapter && toc.size > store.chapters(b.id).size) {
+                                notices += "《${b.title}》更新：${latest}"
+                                // 同步最新章名到书元数据
+                                store.saveBook(b.copy(lastChapter = latest))
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            withContext(Dispatchers.Main) {
+                newChapterNotices = notices.distinct()
+                reload()
+                toast(if (notices.isEmpty()) "没有发现新章节" else "发现 ${notices.size} 本书有更新")
+            }
+        }
     }
 
     fun shutdown() {

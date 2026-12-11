@@ -7,6 +7,7 @@ import com.readabook.model.BookSource
 import com.readabook.model.Note
 import com.readabook.model.Progress
 import com.readabook.model.Settings
+import com.readabook.model.SyncConflict
 import com.readabook.net.Net
 import com.readabook.store.Store
 import com.sun.net.httpserver.HttpExchange
@@ -77,13 +78,26 @@ object Sync {
             ?: return MergeResult(0, 0)
         var applied = 0
         var conflicts = 0
+        fun record(entity: String, id: String, label: String, local: String, remote: String) {
+            runCatching {
+                store.saveConflict(
+                    SyncConflict(
+                        id = "$entity:$id:${System.currentTimeMillis()}",
+                        entity = entity, label = label,
+                        local = local.take(240), remote = remote.take(240),
+                        at = System.currentTimeMillis()
+                    )
+                )
+            }
+            conflicts++
+        }
         bundle.sources.forEach { store.saveSource(it); applied++ }
         bundle.books.forEach { b ->
             val local = store.findBook(b.id)
             when {
                 local == null -> { store.saveBook(b); applied++ }
                 local.lastReadAt < b.lastReadAt -> { store.saveBook(b); applied++ }
-                local.lastReadAt > b.lastReadAt -> conflicts++
+                local.lastReadAt > b.lastReadAt -> record("book", b.id, b.title, "本地 ${local.lastReadAt}", "远端 ${b.lastReadAt}")
             }
         }
         bundle.progress.forEach { p ->
@@ -91,7 +105,8 @@ object Sync {
             when {
                 local == null -> { store.saveProgress(p); applied++ }
                 local.updatedAt < p.updatedAt -> { store.saveProgress(p); applied++ }
-                local.updatedAt > p.updatedAt -> conflicts++
+                local.updatedAt > p.updatedAt -> record("progress", p.bookId, "第 ${p.chapterIndex + 1} 章",
+                    "本地 ${local.updatedAt}", "远端 ${p.updatedAt}")
             }
         }
         bundle.notes.forEach { store.saveNote(it); applied++ }
@@ -189,6 +204,9 @@ object Sync {
     suspend fun webdavPut(settings: Settings, data: String, name: String = "readabook.json"): Boolean =
         withContext(Dispatchers.IO) {
             if (settings.webdavUrl.isBlank()) return@withContext false
+            // #45 强制 TLS：开启后拒绝明文 WebDAV，避免凭据与数据在传输中被窃听
+            if (settings.tlsRequired && !settings.webdavUrl.trim().startsWith("https://", ignoreCase = true))
+                return@withContext false
             val url = settings.webdavUrl.trimEnd('/') + "/" + name
             val payload = if (settings.syncEncryptPass.isNotBlank() && settings.syncEncryptPass.length >= 8)
                 encrypt(data, settings.syncEncryptPass) else data
@@ -206,6 +224,9 @@ object Sync {
     suspend fun webdavGet(settings: Settings, name: String = "readabook.json"): String? =
         withContext(Dispatchers.IO) {
             if (settings.webdavUrl.isBlank()) return@withContext null
+            // #45 强制 TLS：开启后拒绝明文 WebDAV
+            if (settings.tlsRequired && !settings.webdavUrl.trim().startsWith("https://", ignoreCase = true))
+                return@withContext null
             val url = settings.webdavUrl.trimEnd('/') + "/" + name
             runCatching {
                 val req = HttpRequest.newBuilder(URI(url))

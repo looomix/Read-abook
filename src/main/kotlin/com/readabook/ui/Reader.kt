@@ -143,6 +143,10 @@ fun ReaderScreen(state: AppState) {
         }
         LaunchedEffect(state.pageIndex, total) {
             state.pageOffset = pageOffsets.getOrElse(state.pageIndex.coerceIn(0, pageOffsets.lastIndex)) { 0 }
+            val at = state.pageIndex.coerceIn(0, pageOffsets.lastIndex)
+            val start = pageOffsets.getOrElse(at) { 0 }
+            val end = pageOffsets.getOrElse(at + 1) { displayText.length }
+            state.noteReading((end - start).coerceAtLeast(0))
         }
         // 打开书/书内搜索跳转时，等分页完成再把光标定位到目标页
         LaunchedEffect(total, displayText) {
@@ -244,6 +248,7 @@ fun ReaderScreen(state: AppState) {
                 ReaderAction(Icons.AutoMirrored.Outlined.FormatListBulleted, "目录", muted) { state.tocOpen = true }
                 ReaderAction(Icons.Outlined.TextFields, "样式", muted) { state.styleOpen = true }
                 ReaderAction(Icons.Outlined.AutoAwesome, "伴读", muted) { state.aiOpen = true }
+                ReaderAction(Icons.Outlined.SwapHoriz, "换源", muted) { state.searchAlternatives() }
                 ReaderAction(if (state.ttsPlaying) Icons.Outlined.StopCircle else Icons.Outlined.Headphones, "听书", muted) {
                     state.toggleTts()
                 }
@@ -603,6 +608,54 @@ fun ReaderScreen(state: AppState) {
                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 24.sp),
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (state.aiAnswer.isBlank()) 0.4f else 0.85f)
                 )
+            }
+        }
+    }
+
+    // 一键换源（阶段二）：按书名在其他启用书源查找候选，切换后按章号保留进度
+    if (state.switchOpen) {
+        Drawer(onClose = { state.closeSwitch() }, width = 440) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("一键换源", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { state.searchAlternatives() }, enabled = !state.switchBusy) {
+                    Text(if (state.switchBusy) "查找中…" else "重新查找")
+                }
+            }
+            Text("在其他启用书源查找同一本书，切换后按章号保留阅读进度、书签与笔记。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+            Spacer(Modifier.height(10.dp))
+            when {
+                state.switchBusy && state.switchCandidates.isEmpty() ->
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(22.dp))
+                    }
+                state.switchCandidates.isEmpty() ->
+                    Text("没有找到匹配的其他书源。可先在「书源」页导入更多书源。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                else -> LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    items(state.switchCandidates, key = { it.sourceId + it.bookUrl }) { c ->
+                        Surface(
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(enabled = !state.switchBusy) { state.switchTo(c) }
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                Text(c.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    listOf(c.author, c.sourceName, c.lastChapter).filter { it.isNotBlank() }.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
